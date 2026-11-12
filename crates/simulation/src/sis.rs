@@ -228,11 +228,10 @@ fn simulate(
         // realization is the sequential one for any batch size.
         let size = batch.unwrap_or(all.len() / (8 * most).max(1));
         let nodes = &path[start..(start + size.clamp(1, BATCH)).min(path.len())];
-        let steps: Vec<Option<Step>> = nodes
-            .par_iter()
-            .enumerate()
-            .map(|(t, &node)| step(&all, &means, &tree, node, Some(&nodes[..t])))
-            .collect();
+        let steps: Vec<Option<Step>> =
+            crate::schedule::map_nodes(nodes.len(), local.is_some(), |t| {
+                step(&all, &means, &tree, nodes[t], Some(&nodes[..t]))
+            });
         for (&node, found) in nodes.iter().zip(steps) {
             let found = match found {
                 Some(found) => found,

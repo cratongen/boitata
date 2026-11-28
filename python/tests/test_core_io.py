@@ -7,6 +7,10 @@ import boitata as bt
 import numpy as np
 import pytest
 
+pytestmark = pytest.mark.filterwarnings(
+    r"ignore:boitata\.(read|write)_(mesh|vtk) .*deprecated:DeprecationWarning"
+)
+
 
 @pytest.fixture
 def samples(tmp_path):

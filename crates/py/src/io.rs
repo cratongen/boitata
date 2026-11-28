@@ -11,7 +11,12 @@ use pyo3::types::PyBytes;
 use crate::blocks::Mesh;
 use crate::containers::{PyBlockModel, PyPointSet, PyPolylines, coords_array};
 use crate::table::{Table, fill_units, to_batch, to_batches};
-use crate::{error, invalid};
+use crate::{deprecated, error, invalid};
+
+const READ_MESH_DEPRECATED: &str = "boitata.read_mesh is deprecated and goes away in 0.9.0: read the file with wireframes.read_mesh(path), whose Mesh every boitatá function takes as it is";
+const WRITE_MESH_DEPRECATED: &str = "boitata.write_mesh is deprecated and goes away in 0.9.0: write the mesh with wireframes.write(path, mesh)";
+const READ_VTK_DEPRECATED: &str = "boitata.read_vtk of a mesh file is deprecated and goes away in 0.9.0: read it with wireframes.read_mesh(path), whose Mesh every boitatá function takes as it is";
+const WRITE_VTK_DEPRECATED: &str = "boitata.write_vtk of a Mesh is deprecated and goes away in 0.9.0: write it with wireframes.write(path, mesh)";
 
 pub(crate) fn io_error(e: boitata_io::Error) -> PyErr {
     match e {
@@ -187,6 +192,10 @@ fn read_parquet(
 
 /// Reads a `.obj`, `.stl`, `.dxf`, `.ply`, `.off` or `.msh` mesh.
 ///
+/// Deprecated: wireframes reads meshes, with `wireframes.read_mesh(path)`,
+/// and every boitatá function takes its Mesh. `read_mesh` goes away in
+/// 0.9.0, once wireframes also reads Gmsh `.msh`.
+///
 /// Parameters
 /// ----------
 /// path : str or Path
@@ -203,9 +212,15 @@ fn read_parquet(
 /// Returns
 /// -------
 /// Mesh
+///
+/// Warns
+/// -----
+/// DeprecationWarning
+///     On every call, naming `wireframes.read_mesh`.
 #[pyfunction]
 #[pyo3(signature = (path, *, length_unit=None))]
 fn read_mesh(py: Python, path: PathBuf, length_unit: Option<String>) -> PyResult<Mesh> {
+    deprecated(py, READ_MESH_DEPRECATED.into())?;
     let mut mesh = py
         .detach(|| boitata_io::read_mesh(path))
         .map_err(io_error)?;
@@ -215,6 +230,9 @@ fn read_mesh(py: Python, path: PathBuf, length_unit: Option<String>) -> PyResult
 
 /// Writes a `.obj`, `.stl`, `.ply`, `.off`, Gmsh 4.1 `.msh` or ASCII R2000
 /// `.dxf` mesh.
+///
+/// Deprecated: wireframes writes meshes, with `wireframes.write(path, mesh)`.
+/// `write_mesh` goes away in 0.9.0, once wireframes also writes Gmsh `.msh`.
 ///
 /// Parameters
 /// ----------
@@ -231,6 +249,11 @@ fn read_mesh(py: Python, path: PathBuf, length_unit: Option<String>) -> PyResult
 /// dxf_entity : {"3dface", "polyface"}, default "3dface"
 ///     One `3DFACE` per triangle, or one polyface `POLYLINE` with shared
 ///     vertices per layer, split past 32767 vertices or faces.
+///
+/// Warns
+/// -----
+/// DeprecationWarning
+///     On every call, naming `wireframes.write`.
 #[pyfunction]
 #[pyo3(signature = (path, mesh, *, ascii=false, dxf_entity="3dface"))]
 fn write_mesh(
@@ -240,6 +263,7 @@ fn write_mesh(
     ascii: bool,
     dxf_entity: &str,
 ) -> PyResult<()> {
+    deprecated(py, WRITE_MESH_DEPRECATED.into())?;
     let dxf_entity = match dxf_entity {
         "3dface" => boitata_io::DxfEntity::Face3D,
         "polyface" => boitata_io::DxfEntity::Polyface,
@@ -421,6 +445,13 @@ fn write_shapefile(path: PathBuf, data: &Bound<PyAny>) -> PyResult<()> {
 ///     Arrays with several components become ``name_0``, ``name_1``, ...;
 ///     float32 arrays stay float32, the rest become float64. Values whose
 ///     ``<name>_valid`` array is 0 are null.
+///
+/// Warns
+/// -----
+/// DeprecationWarning
+///     When the file gives a Mesh: wireframes reads mesh files, with
+///     `wireframes.read_mesh(path)`, and the mesh path of `read_vtk` goes
+///     away in 0.9.0. Points, polylines and block models stay.
 #[pyfunction]
 #[pyo3(signature = (path, *, point_data=false, nodata=None, length_unit=None))]
 fn read_vtk(
@@ -453,6 +484,7 @@ fn read_vtk(
                 Py::new(py, PyPolylines(l))?.into_any()
             }
             Vtk::Mesh(mut m) => {
+                deprecated(py, READ_VTK_DEPRECATED.into())?;
                 m.length_unit = length_unit;
                 Py::new(py, Mesh::from_core(m))?.into_any()
             }
@@ -480,6 +512,13 @@ fn read_vtk(
 /// ascii : bool, default False
 ///     Write ASCII arrays instead of appended raw binary.
 ///
+/// Warns
+/// -----
+/// DeprecationWarning
+///     When `data` is a Mesh: wireframes writes meshes, with
+///     `wireframes.write(path, mesh)`, and the mesh path of `write_vtk` goes
+///     away in 0.9.0. Points, polylines and block models stay.
+///
 /// Raises
 /// ------
 /// InvalidInput
@@ -493,6 +532,7 @@ fn write_vtk(py: Python, path: PathBuf, data: &Bound<PyAny>, ascii: bool) -> PyR
     } else if let Ok(l) = data.cast::<PyPolylines>() {
         Vtk::Polylines(l.get().0.clone())
     } else if let Ok(m) = data.cast::<Mesh>() {
+        deprecated(py, WRITE_VTK_DEPRECATED.into())?;
         Vtk::Mesh(m.get().mesh.clone())
     } else if let Ok(b) = data.cast::<PyBlockModel>() {
         Vtk::Blocks(b.get().0.clone())

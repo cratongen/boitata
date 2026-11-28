@@ -15,10 +15,12 @@ The kind of object sets the format. Parameters fit in a short JSON string; colum
 | Containers: `PointSet`, `BlockModel`, `Polylines`, `Table` | Parquet | `bt.write_parquet(path, data)` | `bt.read_parquet(path)` |
 | Fitted estimators and simulators: `OrdinaryKriging`, `SGS`, …, `ImplicitModel`, `LocalAnisotropy` | Parquet | `obj.to_parquet(path)` | `OrdinaryKriging.from_parquet(path)` |
 | Results: `SimulationSummary`, `CategoricalIndicatorSummary`, … | Parquet | `obj.to_parquet(path)` | `SimulationSummary.from_parquet(path)` |
-| `Mesh` | OBJ, STL, PLY, OFF, MSH, DXF | `bt.write_mesh(path, mesh)` | `bt.read_mesh(path)` |
-| `PointSet`, `Polylines`, `Mesh`, `BlockModel` | VTK XML (`.vtp`, `.vtu`, `.vti`; reads `.vtr`, `.vts`) | `bt.write_vtk(path, data)` | `bt.read_vtk(path)` |
+| `Mesh` | OBJ, STL, PLY, OFF, DXF, VTK XML, with wireframes | `wf.write(path, wf.Mesh.from_minetypes(mesh))` | `wf.read_mesh(path)` |
+| `PointSet`, `Polylines`, `BlockModel` | VTK XML (`.vtp`, `.vtu`, `.vti`; reads `.vtr`, `.vts`) | `bt.write_vtk(path, data)` | `bt.read_vtk(path)` |
 
 </div>
+
+Mesh files belong to wireframes (`import wireframes as wf`). Every boitatá function takes the mesh `wf.read_mesh` returns as it is, and `bt.Mesh.from_minetypes` makes it a boitatá `Mesh` when you want its methods. boitatá's `read_mesh`, `write_mesh` and the mesh path of `read_vtk` and `write_vtk` still work and raise a `DeprecationWarning` that names the wireframes call. They go away in 0.9.0, once wireframes also reads and writes Gmsh `.msh`; until then `bt.read_mesh` and `bt.write_mesh` are the way to that format.
 
 `Drillholes` has no file of its own: keep the collar, survey and interval tables you built it from, and save composites as a `PointSet`.
 

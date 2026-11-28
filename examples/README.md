@@ -46,9 +46,9 @@ Worked examples with the Python API on the synthetic datasets that `bt.datasets`
 | 10 | [Polygons](03-geometry-and-block-models/10-polygons/README.md) | Coal seam thickness | `point_in_polygon`, `polygon_distance`, `plot.section`, `assign_domain`, `Categories`, `plot.category_colors`, `plot.category_legend`, `Polylines`, `PolygonSelector` |
 | 11 | [Outlines](03-geometry-and-block-models/11-outlines/README.md) | Stacked sulphide lenses | `PointSet`, `data_spacing`, `outline` |
 | 12 | [Topography from points](03-geometry-and-block-models/12-topography/README.md) | Stacked sulphide lenses | `PointSet`, `topography`, `plot.section`, `Drillholes`, `snap_to_surface` |
-| 13 | [Mesh files](03-geometry-and-block-models/13-mesh-files/README.md) | Vein gold grade control | `write_mesh`, `read_mesh`, `plot.slab`, `Mesh` |
+| 13 | [Mesh files](03-geometry-and-block-models/13-mesh-files/README.md) | Vein gold grade control | `Mesh`, `read_mesh`, `write_mesh`, `plot.slab` |
 | 14 | [Shapefiles, GeoPackage, GeoTIFF, JPEG and GeoJSON](03-geometry-and-block-models/14-gis-formats/README.md) | Soil geochemistry survey | `write_shapefile`, `read_shapefile`, `Polylines`, `write_geopackage`, `read_geopackage`, `Categories`, `BlockModel`, `write_geotiff`, `read_geotiff`, `write_jpeg`, `read_jpeg`, `PointSet`, `write_geojson`, `read_geojson` |
-| 15 | [VTK files](03-geometry-and-block-models/15-vtk-files/README.md) | Vein gold grade control | `PointSet`, `write_vtk`, `read_vtk`, `BlockModel` |
+| 15 | [VTK files](03-geometry-and-block-models/15-vtk-files/README.md) | Vein gold grade control | `write_vtk`, `Mesh`, `read_vtk`, `PointSet`, `BlockModel` |
 
 ## Viewing
 

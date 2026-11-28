@@ -59,7 +59,7 @@ def _reduce(obj):
 
 from boitata import _protocol
 
-_protocol.install(globals())
+_protocol.install(globals(), plot, plot3d)
 
 for _cls in vars(_boitata).values():
     if isinstance(_cls, type) and (hasattr(_cls, "from_json") or hasattr(_cls, "_from_state")):

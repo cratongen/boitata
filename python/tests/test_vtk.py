@@ -2,6 +2,10 @@ import boitata as bt
 import numpy as np
 import pytest
 
+pytestmark = pytest.mark.filterwarnings(
+    r"ignore:boitata\.(read|write)_(mesh|vtk) .*deprecated:DeprecationWarning"
+)
+
 
 def tetra():
     mesh = bt.Mesh(

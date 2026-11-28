@@ -1,7 +1,9 @@
 # Mesh files
 
-`read_mesh` and `write_mesh` handle OBJ, STL, PLY and Gmsh MSH (binary or ASCII), OFF and DXF, chosen by the file
-extension.
+wireframes reads and writes mesh files, and every boitatá function takes the meshes it reads as they are.
+boitatá's own `read_mesh` and `write_mesh` (OBJ, STL, PLY and Gmsh MSH, binary or ASCII, OFF and DXF, chosen by
+the file extension) still work but warn: they go away in 0.9.0, once wireframes also handles Gmsh MSH. This page
+uses wireframes when it is installed and boitatá's readers otherwise.
 `Mesh.validate` reports what keeps a mesh from being a solid, and `Mesh.repair` and `Mesh.fill_holes` fix what
 they can. You read the four gold veins of the grade-control dataset from their STL files, write them back in each
 format, break one into loose triangles and repair it, then take a small solid apart problem by problem.
@@ -10,16 +12,49 @@ format, break one into loose triangles and repair it, then take a small solid ap
 
 ```python
 import tempfile
+import warnings
 
 import boitata as bt
 import matplotlib.pyplot as plt
 import numpy as np
 from common import ACCENT, GRAY, HIGHLIGHT, LIGHT, save
+
+try:
+    import wireframes as wf
+except ImportError:
+    wf = None
 ```
 
 </details>
 
-`bt.write_mesh` writes each vein of the dataset to a file. STL stores each triangle with its own three corners,
+`wf.read_mesh` returns a wireframes mesh. boitatá functions take it as it is, and `bt.Mesh.from_minetypes` turns
+it into a boitatá `Mesh` for its methods, such as `volume` and `repair`. `wf.Mesh.from_minetypes` goes the other
+way for `wf.write`, and `skip_unsupported_columns=True` drops the columns a format cannot hold, as boitatá's
+writer does. Without wireframes, or for Gmsh MSH, which wireframes does not handle yet, the two helpers fall back
+on boitatá's readers and writers and silence their warning.
+
+<details><summary>Python</summary>
+
+```python
+def read_mesh(path):
+    if wf is not None and path.suffix != ".msh":
+        return bt.Mesh.from_minetypes(wf.read_mesh(path))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        return bt.read_mesh(path)
+
+
+def write_mesh(path, mesh, **options):
+    if wf is not None and path.suffix != ".msh":
+        return wf.write(path, wf.Mesh.from_minetypes(mesh), skip_unsupported_columns=True, **options)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        return bt.write_mesh(path, mesh, **options)
+```
+
+</details>
+
+`write_mesh` writes each vein of the dataset to a file. STL stores each triangle with its own three corners,
 so reading welds the repeated corners. The veins come back closed, with a volume and an area.
 
 <details><summary>Python</summary>
@@ -30,8 +65,8 @@ folder = Path(tempfile.mkdtemp())
 veins = {}
 for name in ("V1", "V2", "V3", "V4"):
     path = folder / f"vein_{name}.stl"
-    bt.write_mesh(path, data[f"vein_{name}"])
-    veins[name] = bt.read_mesh(path)
+    write_mesh(path, data[f"vein_{name}"])
+    veins[name] = read_mesh(path)
     mesh = veins[name]
     print(f"{name}: {path.stat().st_size / 1e6:.1f} MB, {mesh}, {mesh.volume:,.0f} m3, {mesh.area:,.0f} m2")
 ```
@@ -99,8 +134,8 @@ files = {
 with tempfile.TemporaryDirectory() as folder:
     for file, options in files.items():
         path = Path(folder) / file
-        bt.write_mesh(path, v1, **options)
-        back = bt.read_mesh(path)
+        write_mesh(path, v1, **options)
+        back = read_mesh(path)
         shift = np.abs(back.coords[back.triangles] - v1.coords[v1.triangles]).max()
         print(
             f"{file:>15}: {path.stat().st_size / 1e6:5.1f} MB, {len(back.triangles)} triangles,"

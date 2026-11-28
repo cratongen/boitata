@@ -50,6 +50,25 @@ pub struct Mesh {
 }
 
 impl Mesh {
+    /// `obj` as a Mesh: a Mesh as it is, any other object with `__minetypes__`
+    /// through `Mesh.from_minetypes`.
+    pub fn from_arg<'py>(obj: &Bound<'py, PyAny>, name: &str) -> PyResult<Bound<'py, Mesh>> {
+        if let Ok(m) = obj.cast::<Mesh>() {
+            return Ok(m.clone());
+        }
+        if obj.get_type().hasattr("__minetypes__")? {
+            let mesh = obj
+                .py()
+                .import("boitata._protocol")?
+                .call_method1("mesh_from", (obj,))?;
+            return Ok(mesh.cast_into::<Mesh>()?);
+        }
+        Err(pyo3::exceptions::PyTypeError::new_err(format!(
+            "{name} must be a Mesh or an object with __minetypes__ of kind 'mesh', got {}",
+            obj.get_type().name()?
+        )))
+    }
+
     pub fn from_core(mesh: CoreMesh) -> Self {
         let tester = SolidTester::new(&mesh).ok();
         Self {
@@ -864,8 +883,8 @@ impl Unfold {
     #[pyo3(signature = (footwall, hangingwall, *, mode="proportional", reference=None, extrapolate=false))]
     fn new(
         py: Python,
-        footwall: PyRef<Mesh>,
-        hangingwall: PyRef<Mesh>,
+        footwall: &Bound<PyAny>,
+        hangingwall: &Bound<PyAny>,
         mode: &str,
         reference: Option<&str>,
         extrapolate: bool,
@@ -890,7 +909,11 @@ impl Unfold {
                 )));
             }
         };
-        let (f, h) = (&footwall.mesh, &hangingwall.mesh);
+        let (footwall, hangingwall) = (
+            Mesh::from_arg(footwall, "footwall")?,
+            Mesh::from_arg(hangingwall, "hangingwall")?,
+        );
+        let (f, h) = (&footwall.get().mesh, &hangingwall.get().mesh);
         py.detach(|| blocks::Unfold::new(f, h, mode, reference, extrapolate))
             .map(Self)
             .map_err(err)

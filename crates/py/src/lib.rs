@@ -42,6 +42,23 @@ pub(crate) fn error(kind: &str, message: impl ToString) -> PyErr {
 
 /// Raises a `UserWarning` at the caller's line, past the frames of `boitata._protocol`'s wrapper.
 pub(crate) fn warn(py: Python, message: String) -> PyResult<()> {
+    warn_as(
+        py,
+        &py.get_type::<pyo3::exceptions::PyUserWarning>(),
+        message,
+    )
+}
+
+/// Raises a `DeprecationWarning` at the caller's line, past the wrapper's frames.
+pub(crate) fn deprecated(py: Python, message: String) -> PyResult<()> {
+    warn_as(
+        py,
+        &py.get_type::<pyo3::exceptions::PyDeprecationWarning>(),
+        message,
+    )
+}
+
+fn warn_as<'py>(py: Python<'py>, category: &Bound<'py, PyType>, message: String) -> PyResult<()> {
     let mut level = 1;
     let mut frame = py.import("sys")?.call_method1("_getframe", (0,))?;
     while !frame.is_none()
@@ -54,8 +71,7 @@ pub(crate) fn warn(py: Python, message: String) -> PyResult<()> {
         level += 1;
         frame = frame.getattr("f_back")?;
     }
-    let category = py.get_type::<pyo3::exceptions::PyUserWarning>();
-    PyErr::warn(py, &category, &std::ffi::CString::new(message)?, level)
+    PyErr::warn(py, category, &std::ffi::CString::new(message)?, level)
 }
 
 pub(crate) fn invalid(message: impl ToString) -> PyErr {

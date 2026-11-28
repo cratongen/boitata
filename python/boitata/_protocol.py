@@ -688,16 +688,26 @@ _FROM = {
 
 
 def coerce(value: Any) -> Any:
-    """``value`` as a boitatá container when it is a foreign protocol object of a kind boitatá holds."""
+    """``value`` as a boitatá container when it is a foreign protocol object of a kind boitatá holds,
+    also inside lists and tuples, such as the ``(mesh, rule, label)`` tuples of ``BlockModel.subblock``."""
     if isinstance(value, (*OWN, type)):
         return value
-    if isinstance(value, (list, tuple)) and any(_foreign(v) for v in value):
-        return type(value)(coerce(v) for v in value)
+    if isinstance(value, (list, tuple)):
+        if not _holds_foreign(value):
+            return value
+        items = [coerce(v) for v in value]
+        return type(value)(*items) if hasattr(value, "_fields") else type(value)(items)
     if not _foreign(value):
         return value
     spec = _as_spec(value)
     build = _FROM.get(spec.get("kind"))
     return value if build is None else build(spec)
+
+
+def _holds_foreign(value: Any) -> bool:
+    if isinstance(value, (list, tuple)):
+        return any(_holds_foreign(v) for v in value)
+    return _foreign(value)
 
 
 def _foreign(value: Any) -> bool:
@@ -725,13 +735,13 @@ def _wrap_class(cls: type) -> None:
         if name.startswith("_") or name in ("from_minetypes",):
             continue
         raw = inspect.getattr_static(cls, name)
+        if getattr(getattr(raw, "__func__", raw), "__minetypes_accepting__", False):
+            continue
         if isinstance(raw, staticmethod):
             setattr(cls, name, staticmethod(accepting(raw.__func__)))
         elif isinstance(raw, classmethod):
             setattr(cls, name, classmethod(accepting(raw.__func__)))
-        elif (
-            callable(raw) and not isinstance(raw, type) and not getattr(raw, "__minetypes_accepting__", False)
-        ):
+        elif callable(raw) and not isinstance(raw, type):
             try:
                 setattr(cls, name, accepting(raw))
             except (AttributeError, TypeError):
@@ -749,20 +759,25 @@ _PRODUCERS = (
 )
 
 
-def install(namespace: dict[str, Any]) -> None:
+def install(namespace: dict[str, Any], *modules: Any) -> None:
     """Adds ``__minetypes__`` and ``from_minetypes`` to the containers, then makes every public
-    function and method in ``namespace`` accept protocol objects."""
+    function and method in ``namespace`` and in ``modules`` accept protocol objects."""
     for cls, produce, build in _PRODUCERS:
         produce.__name__ = produce.__qualname__ = "__minetypes__"
         produce.__qualname__ = f"{cls.__name__}.__minetypes__"
         cls.__minetypes__ = produce
         build.__qualname__ = f"{cls.__name__}.from_minetypes"
         cls.from_minetypes = staticmethod(build)
-    for name, value in list(namespace.items()):
-        if name.startswith("_") or inspect.ismodule(value):
-            continue
-        if isinstance(value, type):
-            if value.__module__.startswith("boitata"):
-                _wrap_class(value)
-        elif callable(value) and getattr(value, "__module__", "") and value.__module__.startswith("boitata"):
-            namespace[name] = accepting(value)
+    for names in (namespace, *map(vars, modules)):
+        for name, value in list(names.items()):
+            if name.startswith("_") or inspect.ismodule(value):
+                continue
+            if isinstance(value, type):
+                if value.__module__.startswith("boitata"):
+                    _wrap_class(value)
+            elif (
+                callable(value)
+                and (getattr(value, "__module__", "") or "").startswith("boitata")
+                and not getattr(value, "__minetypes_accepting__", False)
+            ):
+                names[name] = accepting(value)

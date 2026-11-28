@@ -1,10 +1,12 @@
 """
 # VTK files
 
-`write_vtk` writes a `PointSet`, `Polylines`, `Mesh` or `BlockModel` as a VTK XML file, which 3D viewers and
-VTK-based tools open with their columns. `read_vtk` reads it back to the same container, whether the file is ASCII,
-binary or appended, compressed or not. You write a vein of the grade-control dataset with a column per vertex and
-per triangle, points around it with their distance to the vein, and the blocks near it.
+`write_vtk` writes a `PointSet`, `Polylines` or `BlockModel` as a VTK XML file, which 3D viewers and VTK-based tools
+open with their columns. `read_vtk` reads it back to the same container, whether the file is ASCII, binary or
+appended, compressed or not. Meshes go to VTK with wireframes (`wf.write` and `wf.read_mesh`): the mesh path of
+`write_vtk` and `read_vtk` still works but warns, and goes away in 0.9.0. You write a vein of the grade-control
+dataset with a column per vertex and per triangle, points around it with their distance to the vein, and the blocks
+near it.
 """
 
 # %% [hidden]
@@ -16,11 +18,34 @@ sys.path.insert(0, str(HERE.parents[1]))
 
 # %%
 import tempfile
+import warnings
 
 import boitata as bt
 import matplotlib.pyplot as plt
 import numpy as np
 from common import INK, map_axes, save
+
+try:
+    import wireframes as wf
+except ImportError:
+    wf = None
+
+
+def write_mesh(path, mesh, **options):
+    if wf is not None:
+        return wf.write(path, wf.Mesh.from_minetypes(mesh), **options)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        return bt.write_vtk(path, mesh, **options)
+
+
+def read_mesh(path):
+    if wf is not None:
+        return bt.Mesh.from_minetypes(wf.read_mesh(path))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        return bt.read_vtk(path)
+
 
 vein = bt.datasets.vein_gold_grade_control()["vein_V1"]
 elevation = vein.z.copy()
@@ -37,9 +62,11 @@ coords = rng.uniform([x0, y0, z0], [x1, y1, z1], size=(300, 3))
 points = bt.PointSet(coords, attributes={"distance": vein.distance(coords)})
 
 # %% [markdown]
-# Point and cell data become columns. VTK has no nulls, so a column with nulls is written with NaN in their place
-# and a `<name>_valid` array of ones and zeros, which `read_vtk` turns back into nulls. Binary files append the
-# arrays raw after the XML; `ascii=True` writes them as text.
+# `write_mesh` and `read_mesh` send the vein through wireframes when it is installed, converting with
+# `from_minetypes` both ways, and through boitatá, with its deprecation warning silenced, otherwise. The points go
+# through `bt.write_vtk` and `bt.read_vtk`. Point and cell data become columns. VTK has no nulls, so a column with
+# nulls is written with NaN in their place and a `<name>_valid` array of ones and zeros, which `read_vtk` turns back
+# into nulls. Binary files append the arrays raw after the XML; `ascii=True` writes them as text.
 
 # %%
 folder = Path(tempfile.mkdtemp())
@@ -49,11 +76,15 @@ for file, data, options in [
     ("points.vtp", points, {}),
 ]:
     path = folder / file
-    bt.write_vtk(path, data, **options)
-    back = bt.read_vtk(path)
+    if isinstance(data, bt.Mesh):
+        write_mesh(path, data, **options)
+        back = read_mesh(path)
+    else:
+        bt.write_vtk(path, data, **options)
+        back = bt.read_vtk(path)
     same = all(np.array_equal(back[c], data[c], equal_nan=True) for c in data.column_names)
     print(f"{file:>11}: {path.stat().st_size / 1e3:6.0f} kB, {type(back).__name__}, same columns: {same}")
-back = bt.read_vtk(folder / "vein.vtp")
+back = read_mesh(folder / "vein.vtp")
 print("nulls in elevation:", np.isnan(back["elevation"]).sum())
 
 # %%

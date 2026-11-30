@@ -3,6 +3,11 @@
 Each boitatá container returns a plain dict of NumPy arrays from ``__minetypes__``, and builds itself
 from any object of a matching kind with ``from_minetypes``. Every public function and method also
 accepts such an object where it takes a container.
+
+The CRS and the unit labels are carried and compared, never converted on the way in or out; only a
+call whose purpose is conversion converts. A unit label outside boitatá's registry, such as ``wt%``
+or ``pH``, stays as written: it comes back out of ``__minetypes__`` unchanged, and a conversion of
+its column raises ``InvalidInput`` naming the column and the label.
 """
 
 import functools
@@ -295,8 +300,10 @@ def _columns(d: Mapping[str, Any], rows: int, prefix: str = "") -> tuple[dict[st
     return out, dict(units)
 
 
-def _with_units(obj: Any, units: Mapping[str, str]) -> Any:
-    return obj.with_units(dict(units)) if units else obj
+def _with_units(obj: Any, units: Mapping[str, str], prefix: str = "") -> Any:
+    """``obj`` with the protocol ``units`` carried as labels; one outside boitatá's registry stays
+    as written, and only a conversion of its column raises."""
+    return _boitata._carry_units(obj, dict(units), prefix) if units else obj
 
 
 def table_from(obj: Any) -> Table:
@@ -523,7 +530,7 @@ def polylines_from(obj: Any) -> Polylines:
 
 
 def mesh_from(obj: Any) -> Mesh:
-    """Mesh from a protocol object of kind ``mesh``, with its vertex and face columns.
+    """Mesh from a protocol object of kind ``mesh``, with its vertex and face columns and their units.
 
     Raises
     ------
@@ -535,14 +542,14 @@ def mesh_from(obj: Any) -> Mesh:
     triangles = _array(_require(d, "triangles", "a mesh"), "triangles", "u4", 2)
     if triangles.size and triangles.max() >= len(coords):
         raise _bad(f"key 'triangles' indexes a vertex at or past {len(coords)}")
-    vertex, _ = _columns(d, len(coords), "vertex_")
-    face, _ = _columns(d, len(triangles), "face_")
+    vertex, vertex_units = _columns(d, len(coords), "vertex_")
+    face, face_units = _columns(d, len(triangles), "face_")
     mesh = Mesh(coords, triangles.astype(np.int64), crs=d["crs"], length_unit=_label(d, "length_unit"))
     for name, values in vertex.items():
         mesh = mesh.with_vertex_column(name, values)
     for name, values in face.items():
         mesh = mesh.with_face_column(name, values)
-    return mesh
+    return _with_units(_with_units(mesh, vertex_units, "vertex_"), face_units, "face_")
 
 
 def _holes(d: Mapping[str, Any]) -> list[str]:

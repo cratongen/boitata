@@ -151,6 +151,16 @@ shell = bt.block_shell(foreign_model)  # any object whose __minetypes__ gives a 
 
 Numeric columns without nulls and the coordinates come out as read-only views of the container's storage. Columns with nulls, text with nulls (int32 codes, `-1` for null), sub-block offsets and scales (float32 fractions of the parent cell) and every drill hole array are copies. Drill holes send their survey dip negative downward, so a vertical hole has dip `-90`; boitatá keeps inclination from vertical and converts both ways.
 
+The CRS and the column units travel as labels: boitatá carries them and compares them, and converts a unit only in a call made to convert, such as `convert_units`. A unit another library sends that boitatá does not know, such as `wt%`, `flag`, `pH` or `kcal/kg`, stays as written. It comes back out of `__minetypes__` unchanged, two containers with the same label match, and `convert_units` on that column raises `InvalidInput` naming the column and the label. Units you give boitatá yourself, through `with_units` or `units=`, must still be ones it knows, and a typo gets a suggestion.
+
+```python
+spec = {"protocol": 1, "kind": "table", "crs": None, "length_unit": None, "rows": 2,
+        "columns": {"s": np.array([0.4, 1.2])}, "units": {"s": "wt%"}, "categories": {}}
+table = bt.Table.from_minetypes(spec)
+table.units  # {'s': 'wt%'}
+table.convert_units("s", to="%")  # InvalidInput: the unit `wt%` of column `s` is not understood
+```
+
 ## Block models
 
 A block model is a grid of boxes. Four things fix every block: the `origin` (the outer corner of the first block), the block `size` along each axis, the `count` of blocks along each axis, and a `rotation`. A regular grid stores no coordinates; the block centers follow from those numbers.

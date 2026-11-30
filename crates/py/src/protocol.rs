@@ -339,8 +339,91 @@ fn _minetypes_parts<'py>(obj: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyDict>
     Ok(d)
 }
 
+fn carried(
+    batch: &RecordBatch,
+    units: &std::collections::BTreeMap<String, String>,
+) -> PyResult<RecordBatch> {
+    let units: Vec<(String, String)> = units.iter().map(|(n, u)| (n.clone(), u.clone())).collect();
+    boitata_core::units::carry_units(batch, &units).map_err(invalid)
+}
+
+/// A copy of `obj` with the column units a protocol dict gave, carried as labels.
+///
+/// A label boitatá does not know, such as `wt%` or `pH`, is kept exactly as
+/// written: it comes back out of `__minetypes__`, compares as text, and only a
+/// conversion of its column raises, naming the column and the label. A known
+/// label is stored as `with_units` stores it.
+///
+/// Parameters
+/// ----------
+/// obj : Table, PointSet, Polylines, BlockModel or Mesh
+///     The container the dict built.
+/// units : dict of str to str
+///     Column name to unit label.
+/// prefix : str
+///     For a mesh, `"vertex_"` or `"face_"`: the columns the units belong to.
+///
+/// Returns
+/// -------
+/// Table, PointSet, Polylines, BlockModel or Mesh
+///     The same kind as `obj`.
+///
+/// Raises
+/// ------
+/// InvalidInput
+///     When `units` names a column `obj` does not have, or `obj` holds no columns.
+#[pyfunction]
+#[pyo3(signature = (obj, units, prefix=""))]
+fn _carry_units<'py>(
+    obj: &Bound<'py, PyAny>,
+    units: std::collections::BTreeMap<String, String>,
+    prefix: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = obj.py();
+    Ok(if let Ok(t) = obj.cast::<Table>() {
+        Bound::new(py, Table(carried(&t.get().0, &units)?))?.into_any()
+    } else if let Ok(p) = obj.cast::<PyPointSet>() {
+        let p = &p.get().0;
+        let table = carried(p.attributes(), &units)?;
+        Bound::new(py, PyPointSet(p.with_attributes(table).map_err(invalid)?))?.into_any()
+    } else if let Ok(l) = obj.cast::<PyPolylines>() {
+        let l = &l.get().0;
+        let table = carried(l.attributes(), &units)?;
+        Bound::new(py, PyPolylines(l.with_attributes(table).map_err(invalid)?))?.into_any()
+    } else if let Ok(b) = obj.cast::<PyBlockModel>() {
+        let b = &b.get().0;
+        let table = carried(b.attributes(), &units)?;
+        Bound::new(py, PyBlockModel(b.with_attributes(table).map_err(invalid)?))?.into_any()
+    } else if let Ok(m) = obj.cast::<Mesh>() {
+        let m = &m.get().mesh;
+        let (vertex, face) = match prefix {
+            "vertex_" => (
+                carried(m.vertex_attributes(), &units)?,
+                m.face_attributes().clone(),
+            ),
+            "face_" => (
+                m.vertex_attributes().clone(),
+                carried(m.face_attributes(), &units)?,
+            ),
+            _ => {
+                return Err(invalid(format!(
+                    "mesh units belong to \"vertex_\" or \"face_\" columns, not {prefix:?}"
+                )));
+            }
+        };
+        let mesh = m.with_attributes(vertex, face).map_err(invalid)?;
+        Bound::new(py, Mesh::from_core(mesh))?.into_any()
+    } else {
+        return Err(invalid(format!(
+            "{} holds no columns to carry units on",
+            obj.get_type().name()?
+        )));
+    })
+}
+
 pub fn register(m: &Bound<PyModule>) -> PyResult<()> {
     m.add_class::<Keep>()?;
     m.add_function(wrap_pyfunction!(_minetypes_parts, m)?)?;
+    m.add_function(wrap_pyfunction!(_carry_units, m)?)?;
     Ok(())
 }

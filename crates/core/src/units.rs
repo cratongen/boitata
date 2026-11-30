@@ -515,6 +515,16 @@ pub fn with_unit_unchecked(
     )?)
 }
 
+/// `table` with each column of `units` labelled as written, the way a
+/// protocol dict carries a unit: a label outside the registry stays an
+/// opaque label, compared as text, and only [`convert_units`] on its column
+/// refuses it, naming the column and the label.
+pub fn carry_units(table: &RecordBatch, units: &[(String, String)]) -> Result<RecordBatch> {
+    units.iter().try_fold(table.clone(), |t, (name, unit)| {
+        with_unit_unchecked(&t, name, Some(unit))
+    })
+}
+
 /// `table` with column `name` converted from its unit to `to`, which must
 /// have the same dimension.
 pub fn convert_units(table: &RecordBatch, name: &str, to: &str) -> Result<RecordBatch> {
@@ -684,6 +694,30 @@ mod tests {
             convert_units(&none, "au", "ppm"),
             Err(Error::Units(_))
         ));
+    }
+
+    #[test]
+    fn carried_labels_survive_as_written_and_refuse_only_conversion() {
+        let t = grades();
+        for label in [
+            "wt%", "flag", "index", "1/t", "code", "ct", "kcal/kg", "pH", "vol%",
+        ] {
+            let carried = carry_units(&t, &[("au".into(), label.into())]).unwrap();
+            assert_eq!(units(&carried), vec![("au".into(), label.into())]);
+            let err = convert_units(&carried, "au", "g/t")
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("`au`") && err.contains(&format!("`{label}`")),
+                "{err}"
+            );
+        }
+        let known = carry_units(&t, &[("au".into(), "ppm".into())]).unwrap();
+        assert_eq!(
+            known.schema(),
+            with_unit(&t, "au", Some("ppm")).unwrap().schema()
+        );
+        assert!(carry_units(&t, &[("cu".into(), "%".into())]).is_err());
     }
 
     fn atom() -> impl Strategy<Value = &'static str> {

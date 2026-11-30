@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixes
+
+- **protocol:** carry a unit label boitatá does not know (such as `wt%`, `flag`, `pH`) through `from_minetypes` and back out of `__minetypes__` as written; only `convert_units` on that column raises, naming the column and the label
+
 ### Documentation
 
 - **docs:** point links, the docs site and the plugin manifests at cratongen/boitata

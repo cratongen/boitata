@@ -41,9 +41,15 @@ impl Variogram {
             ));
         }
         self.structures.iter().try_for_each(Structure::validate)?;
-        self.anisotropy
-            .as_ref()
-            .map_or(Ok(()), |a| a.angles.validate())
+        if let Some(a) = &self.anisotropy {
+            a.angles.validate()?;
+            if a.angles.major != 1.0 {
+                return Err(VarioError::InvalidAnisotropy(
+                    "variogram anisotropy ranges are ratios: major must be 1, and the structure range is the major range in metres".into(),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Total sill `C(0) = nugget + Σ partial sills`.
@@ -291,5 +297,39 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    /// Metre ranges on the anisotropy and on the structure divide the lag
+    /// twice. Ratios with major 1 keep a 100 m major-axis step at the sill.
+    #[test]
+    fn variogram_anisotropy_major_is_a_ratio() {
+        use crate::aniso::{Angles, Anisotropy};
+        let angles = |major, semi, minor| {
+            Anisotropy::new(Angles {
+                azimuth: 0.0,
+                dip: 0.0,
+                rake: 0.0,
+                major,
+                semi,
+                minor,
+            })
+            .unwrap()
+        };
+        let metres = Variogram {
+            nugget: 0.0,
+            structures: vec![Structure::new(Model::Spherical, 1.0, 100.0)],
+            anisotropy: Some(angles(100.0, 50.0, 25.0)),
+        };
+        assert!(metres.validate().is_err());
+        let legal = Variogram {
+            anisotropy: Some(angles(1.0, 0.5, 0.25)),
+            ..metres
+        };
+        assert!(legal.validate().is_ok());
+        let origin = (0.0, 0.0, 0.0);
+        let along_major = legal.gamma_points(&origin, &(0.0, 100.0, 0.0));
+        let along_semi = legal.gamma_points(&origin, &(-50.0, 0.0, 0.0));
+        assert!((along_major - 1.0).abs() < 1e-9, "{along_major}");
+        assert!((along_semi - 1.0).abs() < 1e-9, "{along_semi}");
     }
 }

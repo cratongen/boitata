@@ -62,6 +62,11 @@ impl TryFrom<Unchecked> for Coregionalization {
                 u.nugget.len()
             )));
         }
+        if u.anisotropy.as_ref().is_some_and(|a| a.angles.major != 1.0) {
+            return Err(VarioError::InvalidAnisotropy(
+                "variogram anisotropy ranges are ratios: major must be 1, and the structure range is the major range in metres".into(),
+            ));
+        }
         let mut c = Self::new(u.nugget, u.structures)?;
         c.anisotropy = u.anisotropy;
         Ok(c)
@@ -111,6 +116,11 @@ impl Coregionalization {
         let nvar = nugget.len();
         check_psd("nugget", &nugget, nvar)?;
         for (k, s) in structures.iter().enumerate() {
+            if matches!(s.model, Model::Power { .. }) {
+                return Err(VarioError::InvalidParameters(format!(
+                    "structure {k} is a power model, which has no valid covariance"
+                )));
+            }
             if !(s.range > 0.0 && s.range.is_finite()) {
                 return Err(VarioError::InvalidParameters(format!(
                     "structure {k} range must be finite and > 0, got {}",
@@ -135,6 +145,15 @@ impl Coregionalization {
     /// [`VarioError::InvalidParameters`] when `variogram` has no finite
     /// positive sill or `covariance` is not symmetric positive semi-definite.
     pub fn intrinsic(variogram: &Variogram, covariance: &[Vec<f64>]) -> Result<Self> {
+        if variogram
+            .anisotropy
+            .as_ref()
+            .is_some_and(|a| a.angles.major != 1.0)
+        {
+            return Err(VarioError::InvalidAnisotropy(
+                "variogram anisotropy ranges are ratios: major must be 1, and the structure range is the major range in metres".into(),
+            ));
+        }
         let sill = variogram.total_sill();
         if !variogram.is_stationary() || !(sill > 0.0 && sill.is_finite()) {
             return Err(VarioError::InvalidParameters(

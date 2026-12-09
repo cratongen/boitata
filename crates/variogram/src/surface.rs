@@ -16,7 +16,7 @@
 use rayon::prelude::*;
 
 use crate::empirical::{
-    Estimator, Experimental, LagBins, Moments, Scale, add, both_ways, finalize, scale,
+    Estimator, Experimental, LagBins, Moments, Scale, add, finalize, moments, scale,
 };
 use crate::error::{Result, VarioError};
 use crate::fit::{Weighting, fit};
@@ -168,8 +168,10 @@ impl PairHistogram {
                             continue;
                         }
                         // γ is symmetric under a half-turn, so fold every pair
-                        // into the lower hemisphere and store it once.
-                        if dz > 0.0 {
+                        // into the lower hemisphere and store it once. The
+                        // stored vector is then head minus tail.
+                        let flipped = dz > 0.0;
+                        if flipped {
                             dx = -dx;
                             dy = -dy;
                             dz = -dz;
@@ -184,7 +186,12 @@ impl PairHistogram {
                         let di = ((dip / CELL_DEG) as usize).min(dip_cells - 1);
                         let bin = ((dist / bins.lag_width).floor() as usize).min(n_bins - 1);
                         let slot = (di * az_cells + ai) * n_bins + bin;
-                        add(&mut sums[slot], &both_ways(values[i], values[j]));
+                        let pair = if flipped {
+                            moments(values[i], values[j])
+                        } else {
+                            moments(values[j], values[i])
+                        };
+                        add(&mut sums[slot], &pair);
                         counts[slot] += 1;
                     }
                 }
@@ -239,7 +246,15 @@ impl PairHistogram {
             }
             let base = cell * self.n_bins;
             for b in 0..self.n_bins {
-                add(&mut sums[b], &self.sums[base + b]);
+                let mut term = self.sums[base + b];
+                // The lattice folds +h and -h into one hemisphere. A cell
+                // whose axis points against the cone is the other orientation;
+                // swap head and tail so both cells share the cone's.
+                if proj < 0.0 {
+                    term.swap(2, 3);
+                    term.swap(5, 6);
+                }
+                add(&mut sums[b], &term);
                 counts[b] += self.counts[base + b];
             }
         }
@@ -444,11 +459,16 @@ mod tests {
             let curve = hist.cone((0.0, 0.0, -1.0), -1.0, estimator, scale);
             let reference =
                 experimental(&locations, &values, &bins, estimator, None, false).unwrap();
-            assert!(agree(&hist.lag_centers(), &curve, &reference) >= 5);
+            // Covariance and correlogram center heads and tails. A full-sphere
+            // sum keeps one orientation, so it no longer equals the pooled
+            // omnidirectional estimate. The pairs, and the symmetric
+            // estimators, still do.
+            let gamma = !matches!(estimator, Estimator::Covariance | Estimator::Correlogram);
+            assert!(agree(&hist.lag_centers(), &curve, &reference, gamma) >= 5);
         }
     }
 
-    fn agree(centers: &[f64], curve: &ConeCurve, reference: &Experimental) -> usize {
+    fn agree(centers: &[f64], curve: &ConeCurve, reference: &Experimental, gamma: bool) -> usize {
         let mut compared = 0;
         for (b, center) in centers.iter().enumerate() {
             if curve.counts[b] == 0 {
@@ -463,13 +483,15 @@ mod tests {
                 curve.counts[b], reference.counts[k],
                 "pair count at {center}"
             );
-            let tol = 1e-9 * reference.gammas[k].abs().max(1.0);
-            assert!(
-                (curve.gammas[b] - reference.gammas[k]).abs() < tol,
-                "γ at {center}: {} vs {}",
-                curve.gammas[b],
-                reference.gammas[k]
-            );
+            if gamma {
+                let tol = 1e-9 * reference.gammas[k].abs().max(1.0);
+                assert!(
+                    (curve.gammas[b] - reference.gammas[k]).abs() < tol,
+                    "γ at {center}: {} vs {}",
+                    curve.gammas[b],
+                    reference.gammas[k]
+                );
+            }
             compared += 1;
         }
         compared

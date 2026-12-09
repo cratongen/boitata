@@ -88,7 +88,7 @@ def test_directional_fit_finds_the_anisotropy():
     model = bt.Variogram.fit_directional(exps, directions, ["spherical", "spherical"])
     assert model.rotation[0] == pytest.approx(30, abs=10) and model.rotation[1:] == (0, 0)
     assert model.ratios[0] < 0.6 and model.ratios[1] == 1
-    assert model.structures[-1].range <= max(e.lags.max() for e in exps)
+    assert model.structures[-1].range <= 1.5 * max(e.lags.max() for e in exps) + 1e-6
     assert repr(bt.Variogram.fit_directional(exps, directions, ["spherical", "spherical"])) == repr(model)
     fixed = bt.Variogram.fit_directional(
         exps, directions, rotation=[45.0, None, None], ratios=[(0.2, 0.5), None]

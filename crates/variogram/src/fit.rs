@@ -241,7 +241,7 @@ pub struct AnisotropySpec {
 /// scale is a quadratic form in the direction, fitted by least squares and
 /// diagonalized for the axes. Angles, ratios and ranges are then refined by
 /// coordinate descent, deterministically. Ranges without bounds stay within
-/// the largest lag. When every direction is horizontal, dip, rake and
+/// 1.5 times the largest lag. When every direction is horizontal, dip, rake and
 /// the minor ratio default to 0, 0 and 1. Free angles come back
 /// with azimuth and rake in `[0, 180)` and, with both ratios free,
 /// `semi >= minor`.
@@ -383,7 +383,7 @@ fn stretch(x: &[f64], units: &[Vector3<f64>]) -> Vec<f64> {
 }
 
 /// Bounds on `[azimuth, dip, rake, semi, minor, ranges..]`, `None` for a free
-/// angle; free ranges stop at `reach`.
+/// angle; free ranges stop at 1.5 times `reach`.
 fn limits(
     directions: &[(f64, f64)],
     aniso: &AnisotropySpec,
@@ -422,12 +422,16 @@ fn limits(
         ratio(aniso.semi)?,
         ratio(aniso.minor.or(flat.then_some((1.0, 1.0))))?,
     ];
-    limits.extend(
-        spec.structures
-            .iter()
-            .zip(&ranges)
-            .map(|(s, &(lo, hi))| Some((lo, if s.range.is_none() { reach.max(lo) } else { hi }))),
-    );
+    limits.extend(spec.structures.iter().zip(&ranges).map(|(s, &(lo, hi))| {
+        Some((
+            lo,
+            if s.range.is_none() {
+                (1.5 * reach).max(lo)
+            } else {
+                hi
+            },
+        ))
+    }));
     Ok(limits)
 }
 
@@ -807,6 +811,15 @@ pub fn fit_coregionalization(
     if spec.structures.iter().any(|s| s.sill.is_some()) {
         return Err(VarioError::InvalidParameters(
             "sill bounds do not apply to coregionalization matrices".into(),
+        ));
+    }
+    if spec
+        .structures
+        .iter()
+        .any(|s| matches!(s.model, Model::Power { .. }))
+    {
+        return Err(VarioError::InvalidParameters(
+            "a linear model of coregionalization cannot use a power structure".into(),
         ));
     }
     let (_, ranges) = parameters(spec)?;
@@ -1268,8 +1281,12 @@ fn solve_coreg(
                         .filter(|&t| t != s)
                         .map(|t| gram[pi][s][t] * b[t][(p.i, p.j)])
                         .sum();
-                    a[(p.i, p.j)] += gram[pi][s][s];
-                    rhs[(p.i, p.j)] += cross[pi][s] - rest;
+                    // `gram` and `cross` already carry the factor 2 on i ≠ j.
+                    // The Frobenius projection weights those entries by 2 again,
+                    // so the step sees each cross pair once.
+                    let off = if p.i == p.j { 1.0 } else { 0.5 };
+                    a[(p.i, p.j)] += off * gram[pi][s][s];
+                    rhs[(p.i, p.j)] += off * (cross[pi][s] - rest);
                 }
                 let c_max = a.max();
                 if c_max <= 0.0 {
@@ -1412,6 +1429,41 @@ mod tests {
             assert!((s.range - 100.0).abs() < 1e-4, "range {}", s.range);
             assert!(r.wsse < 1e-10, "wsse {}", r.wsse);
         }
+    }
+
+    #[test]
+    fn directional_free_ranges_extend_past_the_largest_lag() {
+        let truth = Variogram {
+            nugget: 0.0,
+            structures: vec![
+                Structure::new(Model::Spherical, 0.4, 110.0),
+                Structure::new(Model::Spherical, 0.6, 140.0),
+            ],
+            anisotropy: None,
+        };
+        let lags: Vec<f64> = (1..=5).map(|k| k as f64 * 20.0).collect();
+        let exp = Experimental {
+            gammas: lags.iter().map(|&h| truth.gamma(h)).collect(),
+            counts: vec![100; lags.len()],
+            lags,
+            covariances: None,
+        };
+        let mut spec = free(&[Model::Spherical, Model::Spherical]);
+        spec.nugget = Some((0.0, 0.0));
+        spec.structures[0].sill = Some((0.4, 0.4));
+        spec.structures[1].sill = Some((0.6, 0.6));
+        let fit = fit_directional(
+            &[exp.clone(), exp],
+            &[(0.0, 0.0), (90.0, 0.0)],
+            &spec,
+            &AnisotropySpec::default(),
+            Weighting::Uniform,
+        )
+        .expect("two free ranges above the largest lag stay ordered");
+        let ranges: Vec<f64> = fit.variogram.structures.iter().map(|s| s.range).collect();
+        assert!(ranges[0] > 100.0, "{ranges:?}");
+        assert!(ranges[1] > ranges[0], "{ranges:?}");
+        assert!(ranges[1] <= 1.5 * 100.0 + 1e-6, "{ranges:?}");
     }
 
     #[test]
@@ -1711,7 +1763,7 @@ mod tests {
             .variogram
         };
         let mut spec = free(&[Model::Spherical; 2]);
-        assert!(fit(&spec).structures[1].range <= 100.0);
+        assert!(fit(&spec).structures[1].range <= 1.5 * 100.0);
         spec.structures[1].range = Some((50.0, 300.0));
         assert_recovers(&fit(&spec), &truth);
     }
@@ -2060,6 +2112,38 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// U = [[1, 2], [2, 1]] is not positive semi-definite. The Frobenius
+    /// projection is [[1.5, 1.5], [1.5, 1.5]] and the doubled-weight WSSE is 1.
+    /// Counting the cross weight twice steps to 1.625 and a worse WSSE.
+    #[test]
+    fn psd_projection_does_not_double_count_the_cross_weight() {
+        let cell = |gamma: f64| {
+            Some(vec![Experimental {
+                lags: vec![100.0],
+                gammas: vec![gamma],
+                counts: vec![1],
+                covariances: None,
+            }])
+        };
+        let exps = vec![vec![cell(1.0), cell(2.0)], vec![None, cell(1.0)]];
+        let spec = NestedSpec {
+            nugget: Some((0.0, 0.0)),
+            structures: vec![StructureSpec {
+                model: Model::Spherical,
+                sill: None,
+                range: Some((50.0, 50.0)),
+            }],
+        };
+        let fit = fit_coregionalization(&exps, None, &spec, Weighting::Uniform).unwrap();
+        let sills = &fit.coregionalization.structures[0].sills;
+        for row in sills {
+            for &entry in row {
+                assert!((entry - 1.5).abs() < 1e-9, "{sills:?}");
+            }
+        }
+        assert!((fit.wsse - 1.0).abs() < 1e-9, "wsse {}", fit.wsse);
     }
 
     fn icm(anisotropy: Option<Anisotropy>) -> Coregionalization {

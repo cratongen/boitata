@@ -78,10 +78,11 @@ pub fn spatial_bootstrap(
     order.sort_by(|&a, &b| values[a].total_cmp(&values[b]));
     let sorted: Vec<f64> = order.iter().map(|&i| values[i]).collect();
     let total: f64 = weights.iter().sum();
+    let nw: Vec<f64> = weights.iter().map(|&wi| wi / total).collect();
     let cdf: Vec<f64> = order
         .iter()
         .scan(0.0, |c, &i| {
-            *c += weights[i] / total;
+            *c += nw[i];
             Some(*c)
         })
         .collect();
@@ -94,13 +95,41 @@ pub fn spatial_bootstrap(
             let mut rng = StdRng::seed_from_u64(realization_seed(seed, k as u64));
             let w = DVector::from_fn(m, |_, _| StandardNormal.sample(&mut rng));
             let y = &factor * w;
-            let mut x: Vec<f64> = y.iter().map(|&y| draw(phi(y))).collect();
-            x.sort_by(f64::total_cmp);
-            let mean = x.iter().sum::<f64>() / m as f64;
-            let q = quantiles.iter().map(|&p| quantile(&x, p)).collect();
+            let x: Vec<f64> = y.iter().map(|&y| draw(phi(y))).collect();
+            let mean: f64 = x.iter().zip(&nw).map(|(&v, &wi)| v * wi).sum();
+            let mut pairs: Vec<(f64, f64)> = x
+                .into_iter()
+                .zip(nw.iter().copied())
+                .filter(|&(_, wi)| wi > 0.0)
+                .collect();
+            pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let q = if quantiles.is_empty() {
+                Vec::new()
+            } else {
+                let mut cum = 0.0;
+                let mids: Vec<f64> = pairs
+                    .iter()
+                    .map(|&(_, wi)| {
+                        let mid = cum + wi / 2.0;
+                        cum += wi;
+                        mid
+                    })
+                    .collect();
+                quantiles
+                    .iter()
+                    .map(|&p| weighted_quantile(&pairs, &mids, p))
+                    .collect()
+            };
             let above = cutoffs
                 .iter()
-                .map(|&c| (m - x.partition_point(|&v| v < c)) as f64 / m as f64)
+                .map(|&c| {
+                    let idx = pairs.partition_point(|&(v, _)| v < c);
+                    if idx == 0 {
+                        1.0
+                    } else {
+                        pairs[idx..].iter().map(|&(_, wi)| wi).sum()
+                    }
+                })
                 .collect();
             (mean, q, above)
         })
@@ -145,13 +174,16 @@ fn cholesky(coords: &[(f64, f64, f64)], variogram: &Variogram, sill: f64) -> Res
     ))
 }
 
-/// Linearly interpolated quantile of sorted `x`.
-fn quantile(x: &[f64], p: f64) -> f64 {
-    let t = p * (x.len() - 1) as f64;
-    let (i, f) = (t.floor() as usize, t.fract());
-    match x.get(i + 1) {
-        Some(next) => x[i] + f * (next - x[i]),
-        None => x[i],
+/// Weighted quantile of value/weight `pairs` sorted by value, using cumulative
+/// weight midpoints `mids`.
+fn weighted_quantile(pairs: &[(f64, f64)], mids: &[f64], p: f64) -> f64 {
+    match mids.partition_point(|&q| q < p) {
+        0 => pairs[0].0,
+        k if k == pairs.len() => pairs[k - 1].0,
+        k => {
+            let t = (p - mids[k - 1]) / (mids[k] - mids[k - 1]);
+            pairs[k - 1].0 + t * (pairs[k].0 - pairs[k - 1].0)
+        }
     }
 }
 
@@ -277,5 +309,53 @@ mod tests {
         assert!(f(&coords, &values, None, &[1.5]));
         let power = Variogram::single(Model::Power { exponent: 1.0 }, 1.0, 1.0);
         assert!(spatial_bootstrap(&coords, &values, None, &power, 5, 0, &[], &[]).is_err());
+    }
+
+    #[test]
+    fn realization_statistics_honor_declustering_weights() {
+        // 20 tightly clustered samples (total weight 0.5) and 1 isolated sample (weight 0.5).
+        // With range 50, the cluster behaves as one location and the isolated sample as a second,
+        // so the declustered mean has variance sigma^2 / 2 (std = 5 / sqrt(2) ≈ 3.54), whereas
+        // unweighted realization statistics would weight the cluster 20:1 (std ≈ 4.76).
+        let mut coords: Vec<(f64, f64, f64)> =
+            (0..20).map(|i| (i as f64 * 1e-4, 0.0, 0.0)).collect();
+        coords.push((1000.0, 0.0, 0.0));
+        let mut values = vec![0.0; 20];
+        values.push(10.0);
+        let mut weights = vec![0.025; 20];
+        weights.push(0.5);
+        let vg = Variogram::single(Model::Spherical, 1.0, 50.0);
+        let b = spatial_bootstrap(
+            &coords,
+            &values,
+            Some(&weights),
+            &vg,
+            2000,
+            7,
+            &[0.75],
+            &[5.0],
+        )
+        .unwrap();
+
+        let expected_std = 5.0 / std::f64::consts::SQRT_2;
+        assert!(
+            (spread(&b.mean) - expected_std).abs() < 0.25,
+            "weighted mean std {} vs expected {expected_std}",
+            spread(&b.mean)
+        );
+        // When cluster and isolated sample draw opposite values, weighted mean == 5,
+        // above == 0.5, and P75 == 10 (unweighted realizations never produce mean == 5 or above == 0.5).
+        let exact_half = (0..b.mean.len())
+            .filter(|&k| {
+                (b.mean[k] - 5.0).abs() < 1e-9
+                    && (b.above[k][0] - 0.5).abs() < 1e-9
+                    && (b.quantiles[k][0] - 10.0).abs() < 1e-9
+            })
+            .count();
+        assert!(
+            exact_half as f64 / b.mean.len() as f64 > 0.4,
+            "expected ~50% opposite-draw realizations with mean=5, above=0.5, P75=10; got {exact_half}/{}",
+            b.mean.len()
+        );
     }
 }

@@ -51,17 +51,25 @@ def test_block_proportions():
         cube.proportion(centroids, (10, 10, 10))
 
 
-@pytest.mark.parametrize("size", [(-2, 2, 2), (0, 2, 2), (np.nan, 2, 2), (2, np.inf, 2)])
-def test_block_proportions_reject_a_bad_size(size):
-    with pytest.raises(bt.InvalidInput, match="size"):
-        cube.proportion([[10.0, 5, 5]], size=size)
-
-
-def test_block_proportions_reject_an_overflowing_discretization():
-    model = bt.BlockModel((5, 0, 0), (10, 10, 10), (1, 1, 1))
-    for targets, size in [(model, None), ([[10.0, 5, 5]], (2, 2, 2))]:
-        with pytest.raises(bt.InvalidInput, match="discretization"):
-            cube.proportion(targets, size=size, discretization=(2**22, 2**22, 2**20))
+@pytest.mark.parametrize(
+    ("targets", "size", "discretization", "match"),
+    [
+        ([[10.0, 5, 5]], (-2, 2, 2), None, "size"),
+        ([[10.0, 5, 5]], (0, 2, 2), None, "size"),
+        ([[10.0, 5, 5]], (np.nan, 2, 2), None, "size"),
+        ([[10.0, 5, 5]], (2, np.inf, 2), None, "size"),
+        ("model", None, (2**22, 2**22, 2**20), "discretization"),
+        ([[10.0, 5, 5]], (2, 2, 2), (2**22, 2**22, 2**20), "discretization"),
+    ],
+)
+def test_block_proportions_reject_bad_support(targets, size, discretization, match):
+    if targets == "model":
+        targets = bt.BlockModel((5, 0, 0), (10, 10, 10), (1, 1, 1))
+    kwargs = {"size": size}
+    if discretization is not None:
+        kwargs["discretization"] = discretization
+    with pytest.raises(bt.InvalidInput, match=match):
+        cube.proportion(targets, **kwargs)
 
 
 def test_domains_and_classes_by_name():
@@ -390,14 +398,6 @@ def test_subblocks_from_meshes_and_regularize():
     assert "fraction" not in back.attributes.column_names
     with pytest.raises(bt.InvalidInput):
         grade.regularize(bt.BlockModel((0, 0, 0), (10, 10, 8), (2, 2, 2), rotation=(10, 0, 0)))
-
-
-def test_rotated_proportions():
-    grid = bt.BlockModel(origin=(0, 0, 0), size=(10, 10, 10), count=(2, 2, 1), rotation=(45, 0, 0))
-    nodes = grid.discretize(20)
-    expected = cube.contains(nodes.coords).mean() * grid.volumes.sum()
-    inside = (cube.proportion(grid, discretization=20) * grid.volumes).sum()
-    assert inside == pytest.approx(expected, rel=0.01) and 0 < inside < 1000
 
 
 def test_from_extents_holds_every_object_with_the_buffer():

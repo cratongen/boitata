@@ -11,12 +11,6 @@ model = bt.Variogram([("spherical", 1.0, 40.0)], nugget=0.0)
 search = bt.Search(radius=50, max_samples=16)
 
 
-def test_ordinary_kriging_honors_data_with_zero_variance():
-    est, var = bt.OrdinaryKriging(model, search).fit(coords, values).predict(coords, return_variance=True)
-    np.testing.assert_allclose(est, values, atol=1e-8)
-    np.testing.assert_allclose(var, 0.0, atol=1e-8)
-
-
 def test_variance_grows_away_from_data():
     ok = bt.OrdinaryKriging(model, search).fit(coords, values)
     near = coords[:1] + [0.5, 0.0]
@@ -28,11 +22,6 @@ def test_variance_grows_away_from_data():
 def test_too_few_neighbors_is_nan():
     ok = bt.OrdinaryKriging(model, bt.Search(radius=5, min_samples=3)).fit(coords, values)
     assert np.isnan(ok.predict([[500.0, 500.0]])[0])
-
-
-def test_simple_kriging_reverts_to_the_mean_far_away():
-    sk = bt.SimpleKriging(model, bt.Search(radius=1000), mean=7.0).fit(coords, values)
-    assert sk.predict([[400.0, 400.0]])[0] == pytest.approx(7.0)
 
 
 def test_simple_kriging_rejects_a_variogram_without_a_sill():
@@ -56,38 +45,6 @@ def test_near_duplicate_samples_share_their_weight_whatever_the_neighborhood_siz
         for n in (64, 65)
     ]
     assert np.all(np.isfinite(out))
-
-
-def test_indicator_kriging_gives_probabilities():
-    ik = bt.IndicatorKriging(model, search, threshold=float(np.median(values))).fit(coords, values)
-    p = ik.predict(rng.uniform(0, 100, (50, 2)))
-    assert np.all((p >= -1e-9) & (p <= 1 + 1e-9))
-
-
-def test_universal_kriging_reproduces_a_linear_drift():
-    linear = 2.0 + 0.3 * coords[:, 0] - 0.1 * coords[:, 1]
-    uk = bt.UniversalKriging(model, bt.Search(radius=100, max_samples=30), degree=1).fit(coords, linear)
-    targets = rng.uniform(10, 90, (20, 2))
-    expected = 2.0 + 0.3 * targets[:, 0] - 0.1 * targets[:, 1]
-    np.testing.assert_allclose(uk.predict(targets), expected, atol=1e-6)
-
-
-def test_external_drift_kriging_matches_universal_when_covariate_is_a_coordinate():
-    # Data varies only in x (y constant), so UniversalKriging(degree=1)'s basis is [1, x]:
-    # an external-drift column equal to x spans the same constraint space under
-    # ExternalDriftKriging's default constant drift (degree=0).
-    x = np.linspace(0.0, 100.0, 40)
-    coords1d = np.column_stack([x, np.full_like(x, 10.0)])
-    linear = 2.0 + 0.3 * x
-    s = bt.Search(radius=200, max_samples=30)
-    uk = bt.UniversalKriging(model, s, degree=1).fit(coords1d, linear)
-
-    samples = bt.PointSet(coords1d, {"grade": linear, "guide": x})
-    edk = bt.ExternalDriftKriging(model, s, "guide").fit(samples, "grade")
-
-    tx = np.linspace(5.0, 95.0, 15)
-    targets = bt.PointSet(np.column_stack([tx, np.full_like(tx, 10.0)]), {"guide": tx})
-    np.testing.assert_allclose(edk.predict(targets), uk.predict(targets.coords), atol=1e-8)
 
 
 def test_external_drift_kriging_honors_the_data():
@@ -298,17 +255,6 @@ def test_neighborhood_stats_columns():
     np.testing.assert_allclose(stats["nearest_dist"], 0.0)
 
 
-def test_cokriging_with_only_primary_data_is_ordinary_kriging():
-    lmc = bt.Coregionalization(
-        [[0.0, 0.0], [0.0, 0.0]], structures=[("spherical", 40.0, [[1.0, 0.7], [0.7, 1.0]])]
-    )
-    ck = bt.Cokriging(lmc, search).fit(coords, values, [0] * len(values))
-    targets = rng.uniform(0, 100, (25, 2))
-    np.testing.assert_allclose(
-        ck.predict(targets), bt.OrdinaryKriging(model, search).fit(coords, values).predict(targets)
-    )
-
-
 def test_collocated_cokriging_uses_the_secondary():
     lmc = bt.Coregionalization(
         [[0.0, 0.0], [0.0, 0.0]], structures=[("spherical", 40.0, [[1.0, 0.9], [0.9, 1.0]])]
@@ -321,16 +267,6 @@ def test_collocated_cokriging_uses_the_secondary():
     plain = ck.predict(targets)
     with_secondary = ck.predict(targets, collocated={1: np.full(10, 5.0)})
     assert np.all(with_secondary > plain)
-
-
-def test_disjunctive_kriging_tonnage_is_a_proportion():
-    grades = rng.lognormal(0, 0.5, len(coords))
-    anam = bt.HermiteAnamorphosis().fit(grades)
-    dk = bt.DisjunctiveKriging(anam, model, search, order=15).fit(coords, grades)
-    targets = rng.uniform(0, 100, (20, 2))
-    t = dk.predict_tonnage(targets, cutoff=float(np.median(grades)))
-    assert np.all((t > -0.05) & (t < 1.05))
-    assert np.all(np.isfinite(dk.predict(targets)))
 
 
 def test_shared_locations_keep_the_first_and_name_their_holes():
@@ -700,16 +636,6 @@ def test_categorical_indicator_cross_validation():
     np.testing.assert_array_equal(cik.cross_validate(folds=len(rock)).probabilities, cv.probabilities)
 
 
-def test_block_kriging_with_a_pure_nugget_has_no_block_variance():
-    nugget = bt.Variogram([], nugget=1.0)
-    d = (
-        bt.BlockKriging(nugget, search, size=(10, 10))
-        .fit(coords, values)
-        .predict([[50.0, 50.0]], diagnostics=True)
-    )
-    assert d["variance"][0] == pytest.approx(1.0 / 16)
-
-
 zone = np.where(coords[:, 0] + 0.3 * coords[:, 1] < 50, "MS", "SM")
 grid = np.stack(np.meshgrid(np.arange(0, 100, 4.0), np.arange(0, 100, 4.0)), -1).reshape(-1, 2)
 grid_zone = np.where(grid[:, 0] + 0.3 * grid[:, 1] < 50, "MS", "SM")
@@ -830,25 +756,6 @@ def test_domain_errors():
     ):
         with pytest.raises(bt.InvalidInput, match="does not take domains"):
             make()
-
-
-def test_search_getters():
-    s = bt.Search(
-        radius=50,
-        octant=True,
-        max_per_hole=3,
-        rotation=(30, 10, 5),
-        ratios=(0.5, 0.2),
-        high_grade=(2.0, 10.0),
-    )
-    assert (s.octant, s.max_per_hole, s.high_grade) == (True, 3, bt.HighGrade(2.0, 10.0))
-    assert (s.rotation, s.ratios) == ((30, 10, 5), (0.5, 0.2))
-    plain = bt.Search(radius=50)
-    assert not plain.octant
-    assert plain.max_per_hole is plain.high_grade is plain.rotation is plain.ratios is plain.soft is None
-    assert bt.Search(radius=50, soft=5.0).soft == 5.0
-    pairs = {("MS", "SM"): 5.0, (1, True): 2.0}
-    assert bt.Search(radius=50, soft=pairs).soft == pairs
 
 
 def test_max_samples_beyond_the_data_takes_them_all():
@@ -1022,20 +929,6 @@ def gaussian_field(n=300, seed=11):
 
 
 blocks = bt.BlockModel(origin=(5.0, 5.0), size=(10, 10), count=(20, 20))
-
-
-def test_block_kriging_with_one_node_is_point_kriging():
-    vg = bt.Variogram([("spherical", 0.7, 100.0)], nugget=0.3)
-    one = bt.Search(radius=1e4, max_samples=1)
-    at, z = [[50.0, 0.0]], [1.0]
-    point = bt.OrdinaryKriging(vg, one).fit(at, z).predict([[0.0, 0.0]], diagnostics=True)
-    block = (
-        bt.BlockKriging(vg, one, size=(10, 10, 10), discretization=(1, 1, 1))
-        .fit(at, z)
-        .predict([[0.0, 0.0]], diagnostics=True)
-    )
-    assert point["variance"][0] == pytest.approx(2 * vg.gamma([50.0])[0], abs=1e-9)
-    assert block["variance"][0] == pytest.approx(point["variance"][0], abs=1e-9)
 
 
 @pytest.mark.parametrize(

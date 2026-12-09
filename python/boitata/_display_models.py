@@ -48,10 +48,6 @@ def _brief(value):
     return f"{_count(values.size, 'value')}, {_number(lo)} to {_number(hi)}"
 
 
-def _shape(values):
-    return " × ".join(str(n) for n in np.shape(values))
-
-
 def _json_variogram(v):
     nugget = [f"nugget {_number(v['nugget'])}"] if v["nugget"] else []
     structures = []

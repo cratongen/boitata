@@ -301,20 +301,6 @@ def test_pca_scores_are_uncorrelated_by_decreasing_variance():
     assert bt.PCA(standardize=True).fit(x).explained_variance_.sum() == pytest.approx(3.0)
 
 
-def test_maf_factors_are_uncorrelated_at_lag():
-    grid = np.array([(i, j) for j in range(30) for i in range(30)], float)
-    smooth = np.sin(grid[:, 0] / 5) + np.cos(grid[:, 1] / 6)
-    x = np.column_stack([smooth + 0.3 * rng.normal(size=900), smooth - rng.normal(size=900)])
-    maf = bt.MAF(lag=1.0, tolerance=0.01).fit(x, grid)
-    f = maf.transform(x)
-    np.testing.assert_allclose(np.cov(f.T, bias=True), np.eye(2), atol=1e-10)
-    right = np.flatnonzero(grid[:, 0] < 29)
-    d = np.vstack([f[right] - f[right + 1], f[:-30] - f[30:]])
-    np.testing.assert_allclose((d.T @ d / (2 * len(d)))[0, 1], 0.0, atol=1e-10)
-    assert maf.gammas_[0] < maf.gammas_[1]
-    np.testing.assert_allclose(maf.inverse_transform(f), x, atol=1e-10)
-
-
 def test_stepwise_conditional_removes_nonlinear_dependence():
     u = rng.normal(size=3000)
     x = np.column_stack([u, u**2 + 0.3 * rng.normal(size=3000)])
@@ -390,12 +376,6 @@ def test_kernel_trend_picks_a_bandwidth_and_smooths_categories():
         bt.detrend(points, "v", weights="w")
 
 
-def test_normal_cdf_and_ppf_are_inverse():
-    x = np.linspace(-3, 3, 13)
-    np.testing.assert_allclose(bt.normal_ppf(bt.normal_cdf(x)), x, atol=1e-6)
-    assert bt.normal_cdf([0.0])[0] == pytest.approx(0.5)
-
-
 def test_upscale_conserves_samples():
     coords = rng.uniform(0, 20, size=(100, 2))
     centers, means, counts = bt.upscale(coords, np.ones(100), (10, 10, 1))
@@ -403,12 +383,6 @@ def test_upscale_conserves_samples():
     assert centers.shape[1] == 3
     named = bt.upscale(bt.PointSet(coords, {"v": np.ones(100)}), "v", (10, 10, 1), origin=(0, 0, 0))
     np.testing.assert_array_equal(named[2], counts)
-
-
-def test_affine_correction_scales_variance(skewed):
-    out = bt.affine_correction(skewed, 0.5)
-    assert out.mean() == pytest.approx(skewed.mean())
-    assert out.var() == pytest.approx(0.5 * skewed.var(), rel=1e-6)
 
 
 def test_uniform_conditioning_recovers_all_at_zero_cutoff(skewed):

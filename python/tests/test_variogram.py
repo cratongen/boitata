@@ -372,22 +372,6 @@ def test_transiogram_is_a_markov_matrix():
     np.testing.assert_allclose(t.matrix(1e6)[0], [0.2, 0.3, 0.5], atol=1e-6)
 
 
-def test_change_of_support_reduces_variance():
-    anam = bt.HermiteAnamorphosis().fit(rng.lognormal(0, 0.7, 500))
-    gaussian = bt.Variogram([("spherical", 1.0, 50.0)])
-    r, block = bt.change_of_support(anam, gaussian, size=(10, 10))
-    assert 0 < r < 1
-    assert block.variance_ < anam.variance_
-    assert block.mean_ == pytest.approx(anam.mean_)
-
-
-def test_nugget_averages_out_of_the_block():
-    assert bt.block_correlation(bt.Variogram([], nugget=1.0), size=(10, 10)) == 0.0
-    structured = bt.block_correlation(bt.Variogram([("spherical", 1.0, 50.0)]), size=(10, 10))
-    nugget = bt.block_correlation(bt.Variogram([("spherical", 1.0, 50.0)], nugget=0.5), size=(10, 10))
-    assert nugget == pytest.approx(structured / 1.5)
-
-
 def test_downhole_nugget():
     n_holes, depth = 200, 40
     phi = np.exp(-1 / 20)

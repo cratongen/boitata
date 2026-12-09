@@ -316,11 +316,6 @@ impl UniformConditioning {
                 .transpose()
         })
     }
-
-    /// The point anamorphosis this UC was built from.
-    pub fn point_anamorphosis(&self) -> &HermiteAnamorphosis {
-        &self.point
-    }
 }
 
 /// Coefficient vectors of `Hₙ(a + c·u)` expressed in the Hermite basis of `u`,
@@ -399,8 +394,8 @@ mod tests {
     fn cartier_relation_metal_equals_panel_grade() {
         // At a cutoff below everything, T→1 and Q→panel grade (Cartier's relation).
         let uc = uc();
-        let panel_grade = uc.point_anamorphosis().mean() * 1.3;
-        let rec = recovery(&uc, panel_grade, &[uc.point_anamorphosis().z_min - 5.0]);
+        let panel_grade = uc.point.mean() * 1.3;
+        let rec = recovery(&uc, panel_grade, &[uc.point.z_min - 5.0]);
         assert!((rec[0].tonnage - 1.0).abs() < 1e-3, "T {}", rec[0].tonnage);
         assert!(
             (rec[0].metal - panel_grade).abs() < 0.05 * panel_grade.abs().max(1.0),
@@ -414,7 +409,7 @@ mod tests {
     fn tonnage_monotone_decreasing() {
         let uc = uc();
         let cutoffs: Vec<f64> = (0..25).map(|i| i as f64 * 0.5).collect();
-        let rec = recovery(&uc, uc.point_anamorphosis().mean(), &cutoffs);
+        let rec = recovery(&uc, uc.point.mean(), &cutoffs);
         for w in rec.windows(2) {
             assert!(w[0].tonnage >= w[1].tonnage - 1e-9, "tonnage not monotone");
             assert!(w[0].tonnage >= -1e-9 && w[0].tonnage <= 1.0 + 1e-9);
@@ -425,9 +420,9 @@ mod tests {
     fn richer_panel_recovers_more() {
         // A higher-grade panel recovers more metal at any positive cutoff.
         let uc = uc();
-        let cut = vec![uc.point_anamorphosis().mean()];
-        let poor = recovery(&uc, uc.point_anamorphosis().mean() * 0.6, &cut);
-        let rich = recovery(&uc, uc.point_anamorphosis().mean() * 1.8, &cut);
+        let cut = vec![uc.point.mean()];
+        let poor = recovery(&uc, uc.point.mean() * 0.6, &cut);
+        let rich = recovery(&uc, uc.point.mean() * 1.8, &cut);
         assert!(
             rich[0].metal > poor[0].metal,
             "rich {} poor {}",
@@ -441,7 +436,7 @@ mod tests {
     fn band_means_average_to_the_panel_grade_and_rise() {
         let uc = uc();
         for f in [0.4, 1.0, 1.1, 2.5] {
-            let grade = uc.point_anamorphosis().mean() * f;
+            let grade = uc.point.mean() * f;
             for n in [1, 7, 25, 400] {
                 let means = uc.band_means(grade, None, n).unwrap();
                 let mean = means.iter().sum::<f64>() / n as f64;
@@ -454,7 +449,7 @@ mod tests {
     #[test]
     fn band_means_reproduce_the_panel_curve_at_k_over_n() {
         let uc = uc();
-        let grade = uc.point_anamorphosis().mean() * 1.2;
+        let grade = uc.point.mean() * 1.2;
         let n = 25;
         let means = uc.band_means(grade, None, n).unwrap();
         let (_, a, c) = uc.conditional((grade, None)).unwrap();
@@ -477,7 +472,7 @@ mod tests {
     #[test]
     fn many_blocks_converge_to_the_panel_curve() {
         let uc = uc();
-        let grade = uc.point_anamorphosis().mean() * 0.9;
+        let grade = uc.point.mean() * 0.9;
         let n = 20_000;
         let means = uc.band_means(grade, None, n).unwrap();
         let cutoffs: Vec<f64> = (1..12).map(|i| i as f64).collect();
@@ -500,7 +495,7 @@ mod tests {
         let variance: f64 = point.block(r_panel).variance();
         let fixed = UniformConditioning::new(point.clone(), 0.85, r_panel).unwrap();
         let each = UniformConditioning::per_panel(point, 0.85).unwrap();
-        let grade = fixed.point_anamorphosis().mean() * 1.4;
+        let grade = fixed.point.mean() * 1.4;
         let cutoffs = [1.0, 4.0, 9.0];
         let a = fixed.panel_recovery(grade, None, &cutoffs).unwrap();
         let b = each
@@ -522,8 +517,8 @@ mod tests {
     #[test]
     fn a_smoother_panel_estimate_spreads_its_blocks_more() {
         let each = UniformConditioning::per_panel(point_anam(), 0.85).unwrap();
-        let grade = each.point_anamorphosis().mean();
-        let var = each.point_anamorphosis().variance();
+        let grade = each.point.mean();
+        let var = each.point.variance();
         let spread = |v: f64| {
             let m = each.band_means(grade, Some(v), 50).unwrap();
             m[49] - m[0]
@@ -536,7 +531,7 @@ mod tests {
         let panels = crate::localize::tests::grid([0.0; 3], 50.0, 6, 20.0);
         let blocks = panels.discretize([5, 5, 1]).unwrap();
         let uc = uc();
-        let mean = uc.point_anamorphosis().mean();
+        let mean = uc.point.mean();
         let grade: Vec<Option<f64>> = (0..panels.len())
             .map(|p| (p != 3).then_some(mean * (0.5 + 0.1 * p as f64)))
             .collect();

@@ -182,21 +182,11 @@ impl GaussianImputer {
         self.tables.len()
     }
 
-    /// The mixture fitted to the normal scores.
-    pub fn mixture(&self) -> &GaussianMixture {
-        &self.mixture
-    }
-
     /// Correlation matrix of the normal scores.
     pub fn correlation(&self) -> DMatrix<f64> {
         let cov = self.mixture.moments().1;
         let s = cov.diagonal().map(f64::sqrt);
         cov.component_div(&(&s * s.transpose()))
-    }
-
-    /// Whether draws condition on nearby samples.
-    pub fn is_spatial(&self) -> bool {
-        self.spatial.is_some()
     }
 
     /// `data` with every NaN replaced by a draw conditional on the values
@@ -463,7 +453,7 @@ mod tests {
         let truth = corner(&full);
         let one = GaussianImputer::fit(&holed, None).unwrap();
         let two = GaussianImputer::fit_mixture(&holed, None, None, 0).unwrap();
-        assert!(two.mixture().proportions.len() >= 2);
+        assert!(two.mixture.proportions.len() >= 2);
         let (one, two) = (
             corner(&one.impute(&holed, None, 1).unwrap()),
             corner(&two.impute(&holed, None, 1).unwrap()),

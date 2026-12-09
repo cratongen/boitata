@@ -231,24 +231,20 @@ mod tests {
     }
 
     #[test]
-    fn unbounded_lag_counts_are_errors_not_panics() {
-        let locs: Vec<_> = (0..20).map(|i| (i as f64, 0.0, 0.0)).collect();
-        let cats: Vec<usize> = (0..20).map(|i| i % 2).collect();
-        for (max_lag, lag) in [(f64::INFINITY, 1.0), (1.0, 1e-300), (f64::NAN, 1.0)] {
-            assert!(matches!(
-                empirical_transiogram(&locs, &cats, 2, max_lag, lag),
-                Err(VarioError::InvalidParameters(_))
-            ));
-        }
-        assert!(empirical_transiogram(&locs, &cats, 2, 10.0, 1.0).is_ok());
-    }
-
-    #[test]
     fn invalid_inputs_are_rejected() {
         assert!(Transiogram::new(vec![1.5, -0.5], 10.0).is_err());
         assert!(Transiogram::new(vec![f64::NAN, 1.0], 10.0).is_err());
         assert!(Transiogram::new(vec![0.5, 0.5], f64::NAN).is_err());
         assert!(Transiogram::new(vec![0.5, 0.5], f64::INFINITY).is_err());
+        let line: Vec<_> = (0..20).map(|i| (i as f64, 0.0, 0.0)).collect();
+        let line_cats: Vec<usize> = (0..20).map(|i| i % 2).collect();
+        for (max_lag, lag) in [(f64::INFINITY, 1.0), (1.0, 1e-300), (f64::NAN, 1.0)] {
+            assert!(matches!(
+                empirical_transiogram(&line, &line_cats, 2, max_lag, lag),
+                Err(VarioError::InvalidParameters(_))
+            ));
+        }
+        assert!(empirical_transiogram(&line, &line_cats, 2, 10.0, 1.0).is_ok());
         let locs: Vec<_> = (0..50)
             .map(|i| {
                 let t = i as f64;
@@ -256,9 +252,12 @@ mod tests {
             })
             .collect();
         let cats: Vec<usize> = (0..50).map(|i| i % 2).collect();
-        assert!(empirical_transiogram(&locs, &cats, 2, 50.0, f64::NAN).is_err());
-        assert!(empirical_transiogram(&locs, &cats, 2, f64::NAN, 10.0).is_err());
-        assert!(empirical_transiogram(&locs, &cats, 2, f64::INFINITY, 10.0).is_err());
+        for (max_lag, lag) in [(50.0, f64::NAN), (f64::NAN, 10.0), (f64::INFINITY, 10.0)] {
+            assert!(matches!(
+                empirical_transiogram(&locs, &cats, 2, max_lag, lag),
+                Err(VarioError::InvalidParameters(_))
+            ));
+        }
     }
 
     #[test]

@@ -90,7 +90,7 @@ pub struct VariogramVolume {
 /// Near-uniform unit vectors over the lower half-sphere (dip ≥ 0), in
 /// (East, North, Up). γ is symmetric under a half-turn, so these cover every
 /// direction.
-pub fn fibonacci_directions(n: usize) -> Vec<(f64, f64, f64)> {
+fn fibonacci_directions(n: usize) -> Vec<(f64, f64, f64)> {
     let golden = std::f64::consts::PI * (3.0 - 5f64.sqrt());
     (0..n)
         .map(|k| {
@@ -277,7 +277,7 @@ fn lag_grid(
 /// The ellipsoid `uᵀ M u = 1 / r²` closest to the fitted ranges, in relative
 /// terms (each row is scaled by `r²`, so long and short ranges weigh alike),
 /// read as azimuth, dip, rake and three ranges.
-pub fn principal_axes(units: &[(f64, f64, f64)], ranges: &[Option<f64>]) -> Result<Angles> {
+fn principal_axes(units: &[(f64, f64, f64)], ranges: &[Option<f64>]) -> Result<Angles> {
     let rows: Vec<[f64; 6]> = units
         .iter()
         .zip(ranges)

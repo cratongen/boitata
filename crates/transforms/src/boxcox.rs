@@ -50,11 +50,6 @@ fn skewness(xs: &[f64]) -> f64 {
     if sd <= 0.0 { 0.0 } else { m3 / sd.powi(3) }
 }
 
-/// Skewness of the Box–Cox transform at `lambda` (0 when the transform fails).
-pub fn skewness_at(values: &[f64], lambda: f64) -> f64 {
-    box_cox(values, lambda).map(|y| skewness(&y)).unwrap_or(0.0)
-}
-
 /// Choose the λ (from `candidates`) whose transform minimizes |skewness|.
 pub fn optimal_lambda(values: &[f64], candidates: &[f64]) -> Result<f64> {
     if candidates.is_empty() {
@@ -116,6 +111,7 @@ mod tests {
         let data: Vec<f64> = [1.0, 1.0, 1.0, 2.0, 2.0, 3.0, 5.0, 8.0, 21.0, 55.0].to_vec();
         let cands: Vec<f64> = (-4..=8).map(|i| i as f64 * 0.25).collect();
         let lam = optimal_lambda(&data, &cands).unwrap();
-        assert!(skewness_at(&data, lam).abs() < skewness_at(&data, 1.0).abs());
+        let at = |lambda: f64| skewness(&box_cox(&data, lambda).unwrap());
+        assert!(at(lam).abs() < at(1.0).abs());
     }
 }

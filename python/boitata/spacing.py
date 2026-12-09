@@ -156,6 +156,7 @@ def spacing_study(
     rows = {"blocks": blocks, "window": window, "groups": groups}
     at_rows, labels = _boitata._summary_rows(targets, at_nodes, **rows)
 
+    plane = _plane(targets, data["coords"]) if existing else None
     out = {}
     for i, (name, spacing, coords, ids, hit) in enumerate(samples):
         for j, k in enumerate(indices):
@@ -166,6 +167,8 @@ def spacing_study(
             ok = np.isfinite(z)
             xyz, values, holes = coords[ok], z[ok], ids[ok]
             if existing:
+                if plane is not None and len(xyz) and np.all(xyz[:, 2] == xyz[0, 2]):
+                    xyz = np.column_stack([xyz[:, :2], np.full(len(xyz), plane)])
                 xyz = np.vstack([data["coords"], xyz])
                 values = np.concatenate([data["values"], values])
                 holes = np.concatenate([data["holes"], holes])
@@ -252,6 +255,13 @@ def _composites(name, holes, length, targets):
         raise InvalidInput(f"plan {name}: no composite lies inside the targets")
     ids = np.asarray(points[points.attributes.column_names[0]], dtype=object)
     return points.coords[inside], ids[inside], where[inside]
+
+
+def _plane(targets, coords):
+    if targets.count[2] != 1 or targets.rotation[1] != 0.0 or targets.rotation[2] != 0.0 or not len(coords):
+        return None
+    z = float(coords[0, 2])
+    return z if math.isfinite(z) and bool(np.all(coords[:, 2] == z)) else None
 
 
 def _kept(summary, indices):

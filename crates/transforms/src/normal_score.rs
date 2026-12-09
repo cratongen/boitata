@@ -329,16 +329,6 @@ mod tests {
     }
 
     #[test]
-    fn weighted_transform_runs() {
-        let vals = vec![1.0, 2.0, 3.0, 4.0];
-        let w = vec![0.4, 0.3, 0.2, 0.1];
-        let ns = transform(&vals, Some(&w)).unwrap();
-        assert_eq!(ns.scores.len(), 4);
-        // Ordering preserved: larger value → larger score.
-        assert!(ns.scores[0] < ns.scores[3]);
-    }
-
-    #[test]
     fn censored_keeps_order_relative_to_uncensored_values() {
         let values = vec![1.0, 2.0, 5.0, 5.0, 5.0, 5.0, 8.0, 9.0];
         let censored = vec![false, false, true, true, true, true, false, false];

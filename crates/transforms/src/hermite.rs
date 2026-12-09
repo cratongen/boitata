@@ -35,7 +35,7 @@ pub fn polynomials(y: f64, degree: usize) -> Vec<f64> {
 }
 
 /// Evaluate a single normalized Hermite polynomial `Hₙ(y)`.
-pub fn polynomial(y: f64, n: usize) -> f64 {
+fn polynomial(y: f64, n: usize) -> f64 {
     polynomials(y, n)[n]
 }
 
@@ -78,50 +78,38 @@ pub fn gaussian_pdf(x: f64) -> f64 {
     (-0.5 * x * x).exp() / (2.0 * PI).sqrt()
 }
 
-/// Gauss–Hermite quadrature nodes and weights for the *probabilists'* measure
-/// `g(y) dy` (i.e. `∫ f(y) g(y) dy ≈ Σ wᵢ f(xᵢ)` with `Y ~ N(0,1)`).
-///
-/// Nodes are the roots of the (physicists') Hermite polynomial found via the
-/// Golub–Welsch eigenvalue method on the Jacobi matrix, then rescaled by `√2`
-/// to the probabilists' measure. Used to compute anamorphosis expectations and
-/// to project arbitrary functions onto the Hermite basis.
-pub fn gauss_hermite(n: usize) -> (Vec<f64>, Vec<f64>) {
-    // Golub–Welsch for physicists' Hermite: symmetric tridiagonal Jacobi matrix
-    // with zero diagonal and off-diagonal β_k = √(k/2), k = 1..n-1.
-    // Eigenvalues → nodes; (first eigenvector component)² · μ₀ → weights, μ₀ = √π.
-    use nalgebra::DMatrix;
-    if n == 0 {
-        return (vec![], vec![]);
-    }
-    let mut j = DMatrix::<f64>::zeros(n, n);
-    for k in 1..n {
-        let beta = (k as f64 / 2.0).sqrt();
-        j[(k, k - 1)] = beta;
-        j[(k - 1, k)] = beta;
-    }
-    let eig = nalgebra::SymmetricEigen::new(j);
-    // Physicists' nodes xᵢ (eigenvalues) rescaled to the probabilists' measure
-    // by y = √2·x. Golub–Welsch weight ∝ (first eigenvector component)²; for the
-    // N(0,1) measure the weights must sum to 1, and vᵢ² already sums to 1.
-    let nodes: Vec<f64> = (0..n)
-        .map(|i| std::f64::consts::SQRT_2 * eig.eigenvalues[i])
-        .collect();
-    let mut w: Vec<f64> = (0..n).map(|i| eig.eigenvectors[(0, i)].powi(2)).collect();
-    let wsum: f64 = w.iter().sum();
-    for wi in &mut w {
-        *wi /= wsum;
-    }
-    // Sort by node for determinism.
-    let mut idx: Vec<usize> = (0..n).collect();
-    idx.sort_by(|&a, &b| nodes[a].partial_cmp(&nodes[b]).unwrap());
-    let sn: Vec<f64> = idx.iter().map(|&i| nodes[i]).collect();
-    let sw: Vec<f64> = idx.iter().map(|&i| w[i]).collect();
-    (sn, sw)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Gauss–Hermite nodes and weights for `∫ f(y) g(y) dy`, `Y ~ N(0,1)`.
+    /// Golub–Welsch on the physicists' Hermite Jacobi matrix, rescaled by `√2`.
+    fn gauss_hermite(n: usize) -> (Vec<f64>, Vec<f64>) {
+        use nalgebra::DMatrix;
+        if n == 0 {
+            return (vec![], vec![]);
+        }
+        let mut j = DMatrix::<f64>::zeros(n, n);
+        for k in 1..n {
+            let beta = (k as f64 / 2.0).sqrt();
+            j[(k, k - 1)] = beta;
+            j[(k - 1, k)] = beta;
+        }
+        let eig = nalgebra::SymmetricEigen::new(j);
+        let nodes: Vec<f64> = (0..n)
+            .map(|i| std::f64::consts::SQRT_2 * eig.eigenvalues[i])
+            .collect();
+        let mut w: Vec<f64> = (0..n).map(|i| eig.eigenvectors[(0, i)].powi(2)).collect();
+        let wsum: f64 = w.iter().sum();
+        for wi in &mut w {
+            *wi /= wsum;
+        }
+        let mut idx: Vec<usize> = (0..n).collect();
+        idx.sort_by(|&a, &b| nodes[a].partial_cmp(&nodes[b]).unwrap());
+        let sn: Vec<f64> = idx.iter().map(|&i| nodes[i]).collect();
+        let sw: Vec<f64> = idx.iter().map(|&i| w[i]).collect();
+        (sn, sw)
+    }
 
     /// Orthonormality `E[Hₙ Hₘ] = δₙₘ` verified by high-order quadrature.
     #[test]

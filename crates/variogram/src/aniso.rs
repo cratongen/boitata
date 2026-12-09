@@ -194,19 +194,6 @@ mod tests {
     }
 
     #[test]
-    fn rejects_nonpositive_range() {
-        let bad = Angles {
-            azimuth: 0.0,
-            dip: 0.0,
-            rake: 0.0,
-            major: 0.0,
-            semi: 100.0,
-            minor: 100.0,
-        };
-        assert!(Anisotropy::new(bad).is_err());
-    }
-
-    #[test]
     fn non_finite_angles_and_ranges_are_rejected() {
         let ok = Angles {
             azimuth: 30.0,
@@ -240,6 +227,10 @@ mod tests {
             },
             Angles {
                 major: -1.0,
+                ..ok.clone()
+            },
+            Angles {
+                major: 0.0,
                 ..ok.clone()
             },
         ];

@@ -535,36 +535,14 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_degenerate_plane_basis() {
+    fn plane_map_rejects_bad_input() {
         let (locations, values) = anisotropic_grid();
+        let (u, v) = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0));
         let params = PlaneMapParams::default();
-        // Parallel basis vectors span no plane.
-        assert!(
-            plane_map(
-                &locations,
-                &values,
-                (1.0, 0.0, 0.0),
-                (2.0, 0.0, 0.0),
-                &params
-            )
-            .is_err()
-        );
-        // A zero-length vector is no direction at all.
-        assert!(
-            plane_map(
-                &locations,
-                &values,
-                (0.0, 0.0, 0.0),
-                (0.0, 1.0, 0.0),
-                &params
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn rejects_out_of_range_parameters() {
-        let (locations, values) = anisotropic_grid();
+        // Parallel basis vectors span no plane. A zero-length vector is no direction.
+        for (east, north) in [((1.0, 0.0, 0.0), (2.0, 0.0, 0.0)), ((0.0, 0.0, 0.0), v)] {
+            assert!(plane_map(&locations, &values, east, north, &params).is_err());
+        }
         for params in [
             PlaneMapParams {
                 tolerance: 0.0,
@@ -579,15 +557,8 @@ mod tests {
                 ..Default::default()
             },
         ] {
-            let (u, v) = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0));
             assert!(plane_map(&locations, &values, u, v, &params).is_err());
         }
-    }
-
-    #[test]
-    fn rejects_unbounded_lag_counts() {
-        let (locations, values) = anisotropic_grid();
-        let (u, v) = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0));
         for (max_lag, lag_width) in [(f64::INFINITY, 10.0), (100.0, 1e-300), (2010.0, 10.0)] {
             let params = PlaneMapParams {
                 bins: LagBins { max_lag, lag_width },

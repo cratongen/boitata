@@ -344,29 +344,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn spherical_bounds() {
+    fn bounded_shapes_stay_inside_the_sill() {
         assert_eq!(shape(Model::Spherical, 0.0, 100.0), 0.0);
         assert!((shape(Model::Spherical, 100.0, 100.0) - 1.0).abs() < 1e-12);
         assert_eq!(shape(Model::Spherical, 200.0, 100.0), 1.0);
         let mid = shape(Model::Spherical, 50.0, 100.0);
         assert!(mid > 0.0 && mid < 1.0);
-    }
 
-    #[test]
-    fn cubic_reaches_sill_at_range() {
         assert!((shape(Model::Cubic, 100.0, 100.0) - 1.0).abs() < 1e-9);
         assert_eq!(shape(Model::Cubic, 150.0, 100.0), 1.0);
-    }
 
-    #[test]
-    fn pentaspherical_monotone() {
         let a = shape(Model::PentaSpherical, 25.0, 100.0);
         let b = shape(Model::PentaSpherical, 75.0, 100.0);
         assert!(a < b && b < 1.0);
-    }
 
-    #[test]
-    fn circular_valid_range() {
         let v = shape(Model::Circular, 50.0, 100.0);
         assert!(v > 0.0 && v < 1.0);
         assert!((shape(Model::Circular, 100.0, 100.0) - 1.0).abs() < 1e-9);

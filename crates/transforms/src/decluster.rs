@@ -322,7 +322,7 @@ mod tests {
     }
 
     #[test]
-    fn optimal_cell_size_runs() {
+    fn optimal_cell_size_downweights_clustered_highs() {
         let locs = vec![
             (0.0, 0.0, 0.0),
             (1.0, 0.0, 0.0),
@@ -330,10 +330,16 @@ mod tests {
             (100.0, 100.0, 0.0),
         ];
         let vals = vec![10.0, 10.0, 10.0, 1.0];
-        let (size, mean) =
-            optimal_cell_size(&locs, &vals, &[5.0, 20.0, 50.0, 100.0], 3, false).unwrap();
-        assert!(size > 0.0);
-        assert!(mean.is_finite());
+        let candidates = [5.0, 20.0, 50.0, 100.0];
+        let (size, mean) = optimal_cell_size(&locs, &vals, &candidates, 3, false).unwrap();
+        assert!(candidates.contains(&size));
+        let min_mean = candidates
+            .iter()
+            .map(|&cs| decluster_mean_over_offsets(&locs, &vals, cs, 3).unwrap())
+            .fold(f64::INFINITY, f64::min);
+        assert!((mean - min_mean).abs() < 1e-12);
+        let arithmetic = vals.iter().sum::<f64>() / vals.len() as f64;
+        assert!(mean < arithmetic);
     }
 
     #[test]

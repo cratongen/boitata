@@ -72,19 +72,6 @@ pub fn block_average_correlation(
     (vg_y.block_mean_cov(&pts) / vg_y.total_sill()).clamp(0.0, 1.0)
 }
 
-/// Solve the change-of-support coefficient `r ∈ (0, 1]` from the block-averaged
-/// Gaussian correlation `b`, for a point anamorphosis.
-///
-/// Solves `Σ_{n≥1} ψₙ² r^{2n} = Σ_{n≥1} ψₙ² bⁿ` (monotone in `r`) by bisection.
-pub fn coefficient_from_correlation(anam: &HermiteAnamorphosis, b: f64) -> f64 {
-    let psi = &anam.coefficients;
-    let b = b.clamp(0.0, 1.0);
-    let target: f64 = (1..psi.len())
-        .map(|n| psi[n] * psi[n] * b.powi(n as i32))
-        .sum();
-    coefficient_from_variance(anam, target)
-}
-
 /// The coefficient `r ∈ [0, 1]` whose block anamorphosis has variance
 /// `target`: solves `Σ_{n≥1} ψₙ² r^{2n} = target` by bisection.
 pub fn coefficient_from_variance(anam: &HermiteAnamorphosis, target: f64) -> f64 {

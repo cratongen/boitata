@@ -10,7 +10,7 @@ pub fn phi(x: f64) -> f64 {
 }
 
 /// Complementary error function.
-pub fn erfc(x: f64) -> f64 {
+fn erfc(x: f64) -> f64 {
     libm::erfc(x)
 }
 
@@ -73,16 +73,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn phi_is_accurate_in_the_tails() {
-        assert!((phi(-3.0) / 1.349_898_031_630_096e-3 - 1.0).abs() < 1e-12);
-        assert!((phi(-6.0) / 9.865_876_450_377_016e-10 - 1.0).abs() < 1e-12);
-    }
-
-    #[test]
     fn phi_known_values() {
         assert!((phi(0.0) - 0.5).abs() < 1e-6);
         assert!((phi(1.0) - 0.8413447).abs() < 1e-5);
         assert!((phi(-1.96) - 0.025).abs() < 1e-3);
+        assert!((phi(-3.0) / 1.349_898_031_630_096e-3 - 1.0).abs() < 1e-12);
+        assert!((phi(-6.0) / 9.865_876_450_377_016e-10 - 1.0).abs() < 1e-12);
     }
 
     #[test]

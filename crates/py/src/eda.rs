@@ -704,8 +704,9 @@ fn compare_models(
 /// Returns
 /// -------
 /// Table
-///     ``center``, ``n``, ``mean`` (weighted by `weights`), ``tonnage`` and
-///     ``metal`` of the non-empty slices.
+///     ``center``, ``n``, ``mean`` (weighted by ``weights × density``, so
+///     ``mean × tonnage = metal``), ``tonnage`` and ``metal`` of the
+///     non-empty slices.
 #[pyfunction]
 #[pyo3(signature = (coords, values, width, *, azimuth=None, axis=None, weights=None, density=None))]
 fn swath(

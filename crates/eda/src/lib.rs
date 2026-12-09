@@ -340,9 +340,9 @@ pub enum Along {
     Axis(usize),
 }
 
-/// Weighted mean per slice of `width` along a direction, with tonnage and
-/// metal as in [`grade_tonnage`]; slices start at coordinate 0 so profiles of
-/// different data line up.
+/// Mean per slice of `width` along a direction, weighted by weight × density
+/// as in [`grade_tonnage`], with that slice's tonnage and metal. Slices start
+/// at coordinate 0 so profiles of different data line up.
 pub fn swath(
     coords: &[[f64; 3]],
     values: &[f64],
@@ -371,12 +371,12 @@ pub fn swath(
             continue;
         }
         let w = weights.map_or(1.0, |w| w[i]);
+        let t = w * density.map_or(1.0, |d| d[i]);
         let k = ((p[0] * u[0] + p[1] * u[1] + p[2] * u[2]) / width).floor() as i64;
         let b: &mut (f64, f64, usize) = bins.entry(k).or_default();
-        b.0 += w;
-        b.1 += w * z;
+        b.0 += t;
+        b.1 += t * z;
         b.2 += 1;
-        let t = w * density.map_or(1.0, |d| d[i]);
         let m: &mut (f64, f64) = totals.entry(k).or_default();
         m.0 += t;
         m.1 += t * z;
@@ -1914,6 +1914,37 @@ mod tests {
         let gt = &grade_tonnage(&v, Some(&w), Some(&d), &[f64::NEG_INFINITY]).unwrap()[0];
         assert!(close(s.tonnage.iter().sum(), gt.tonnage));
         assert!(close(s.metal.iter().sum(), gt.metal));
+    }
+
+    #[test]
+    fn swath_mean_is_metal_over_tonnage() {
+        // Volume weights 1, grades 1 and 3, densities 1 and 3. The
+        // volume-weighted mean is 2, and 2 × tonnage 4 is not the metal 10.
+        let coords = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+        let values = [1.0, 3.0];
+        let weights = [1.0, 1.0];
+        let density = [1.0, 3.0];
+        let s = swath(
+            &coords,
+            &values,
+            Some(&weights),
+            Some(&density),
+            10.0,
+            Along::Axis(0),
+        )
+        .unwrap();
+        let gt = &grade_tonnage(
+            &values,
+            Some(&weights),
+            Some(&density),
+            &[f64::NEG_INFINITY],
+        )
+        .unwrap()[0];
+        assert_eq!(s.mean.len(), 1);
+        assert!(close(s.mean[0], 2.5));
+        assert!(close(s.tonnage[0], gt.tonnage) && close(s.metal[0], gt.metal));
+        assert!(close(s.mean[0], gt.mean_grade));
+        assert!(close(s.mean[0] * s.tonnage[0], s.metal[0]));
     }
 
     #[test]

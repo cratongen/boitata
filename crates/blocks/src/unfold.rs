@@ -250,52 +250,97 @@ impl ArcLength {
         }
     }
 
-    /// Bilinear `(u, v)` at `(x, y)`; beyond the table the arc lengths grow
-    /// with plan distance.
-    fn at(&self, x: f64, y: f64) -> [f64; 2] {
-        if x.is_nan() || y.is_nan() {
-            return [f64::NAN; 2];
+    /// Cell index, fraction in the cell, plan-distance offset past the table,
+    /// and the derivatives of the fraction and of that offset.
+    fn locate(&self, p: f64, axis: usize) -> (usize, f64, f64, f64, f64) {
+        let step = self.step[axis];
+        if step <= 0.0 || !step.is_finite() {
+            return (0, 0.0, 0.0, 0.0, 0.0);
         }
-        let index = |p: f64, a: usize| {
-            let t = if self.step[a] > 0.0 {
-                (p - self.lo[a]) / self.step[a]
-            } else {
-                0.0
-            };
-            let clamped = t.clamp(0.0, (self.n[a] - 1) as f64);
-            let i = (clamped.floor() as usize).min(self.n[a] - 2);
-            (i, clamped - i as f64, (t - clamped) * self.step[a])
-        };
-        let ((i, fx, ex), (j, fy, ey)) = (index(x, 0), index(y, 1));
-        let bilinear = |t: &[f64]| {
+        let t = (p - self.lo[axis]) / step;
+        let last = (self.n[axis] - 1) as f64;
+        if t < 0.0 {
+            (0, 0.0, t * step, 0.0, 1.0)
+        } else if t > last {
+            (self.n[axis] - 2, 1.0, (t - last) * step, 0.0, 1.0)
+        } else {
+            let i = (t.floor() as usize).min(self.n[axis] - 2);
+            (i, t - i as f64, 0.0, 1.0 / step, 0.0)
+        }
+    }
+
+    /// Bilinear `(u, v)` and its Jacobian. Beyond the table the arc lengths
+    /// grow with plan distance and the bilinear part stays on the boundary cell.
+    fn field(&self, x: f64, y: f64) -> ([f64; 2], [[f64; 2]; 2]) {
+        if x.is_nan() || y.is_nan() {
+            return ([f64::NAN; 2], [[f64::NAN; 2]; 2]);
+        }
+        let (i, fx, ex, dfx, dex) = self.locate(x, 0);
+        let (j, fy, ey, dfy, dey) = self.locate(y, 1);
+        let sample = |t: &[f64]| {
             let k = j * self.n[0] + i;
             let (a, b) = (t[k], t[k + 1]);
             let (c, d) = (t[k + self.n[0]], t[k + self.n[0] + 1]);
-            (a * (1.0 - fx) + b * fx) * (1.0 - fy) + (c * (1.0 - fx) + d * fx) * fy
+            let value = (a * (1.0 - fx) + b * fx) * (1.0 - fy) + (c * (1.0 - fx) + d * fx) * fy;
+            let dx = ((b - a) * (1.0 - fy) + (d - c) * fy) * dfx;
+            let dy = ((c - a) * (1.0 - fx) + (d - b) * fx) * dfy;
+            (value, dx, dy)
         };
-        [bilinear(&self.u) + ex, bilinear(&self.v) + ey]
+        let (u, ux, uy) = sample(&self.u);
+        let (v, vx, vy) = sample(&self.v);
+        ([u + ex, v + ey], [[ux + dex, uy], [vx, vy + dey]])
     }
 
-    /// `(x, y)` where the arc lengths are `(u, v)`, by Newton steps on each
-    /// axis; NaN without convergence.
+    /// Bilinear `(u, v)` at `(x, y)`; beyond the table the arc lengths grow
+    /// with plan distance.
+    fn at(&self, x: f64, y: f64) -> [f64; 2] {
+        self.field(x, y).0
+    }
+
+    /// `(x, y)` where the arc lengths are `(u, v)`, by Newton on the full
+    /// arc-length Jacobian; NaN without convergence.
     fn solve(&self, u: f64, v: f64) -> [f64; 2] {
+        if !(u.is_finite() && v.is_finite()) {
+            return [f64::NAN; 2];
+        }
         let scale = u.abs().max(v.abs()).max(1.0);
-        let h = [self.step[0].max(1e-9), self.step[1].max(1e-9)];
         let [mut x, mut y] = [u, v];
         for _ in 0..100 {
-            let [a, b] = self.at(x, y);
-            let [ax, _] = self.at(x + h[0], y);
-            let [_, by] = self.at(x, y + h[1]);
-            let dx = (u - a) / ((ax - a) / h[0]).max(1.0);
-            let dy = (v - b) / ((by - b) / h[1]).max(1.0);
+            let ([a, b], [[ux, uy], [vx, vy]]) = self.field(x, y);
+            let (ru, rv) = (u - a, v - b);
+            if ru.abs().max(rv.abs()) <= 1e-12 * scale {
+                return [x, y];
+            }
+            let det = ux * vy - uy * vx;
+            let norm = ux.abs() + uy.abs() + vx.abs() + vy.abs();
+            if !(det.is_finite() && norm.is_finite()) || det.abs() <= 1e-14 * norm.max(1.0) {
+                break;
+            }
+            let mut dx = (vy * ru - uy * rv) / det;
+            let mut dy = (ux * rv - vx * ru) / det;
             if !(dx.is_finite() && dy.is_finite()) {
+                break;
+            }
+            let residual = ru * ru + rv * rv;
+            let mut improved = false;
+            for _ in 0..20 {
+                let [na, nb] = self.at(x + dx, y + dy);
+                let (nru, nrv) = (u - na, v - nb);
+                if nru.is_finite()
+                    && nrv.is_finite()
+                    && nru * nru + nrv * nrv <= residual * (1.0 + 1e-12)
+                {
+                    improved = true;
+                    break;
+                }
+                dx *= 0.5;
+                dy *= 0.5;
+            }
+            if !improved {
                 break;
             }
             x += dx;
             y += dy;
-            if dx.abs().max(dy.abs()) <= 1e-10 * scale {
-                return [x, y];
-            }
         }
         [f64::NAN; 2]
     }
@@ -451,6 +496,34 @@ mod tests {
         assert_eq!(bits(&back), bits(&unfold));
         let empty = text.replacen(r#""triangles":[["#, r#""triangles":[],"x":[["#, 1);
         assert!(serde_json::from_str::<Unfold>(&empty).is_err());
+    }
+
+    #[test]
+    fn inverse_of_a_nonseparable_fold_round_trips() {
+        // z = 0.005 xy couples the arc-length axes. A diagonal Newton step,
+        // dropping du/dy and dv/dx, runs away to NaN.
+        let z = |x: f64, y: f64| 0.005 * x * y;
+        let footwall = surface(21, 5.0, z);
+        let hangingwall = surface(21, 5.0, |x, y| z(x, y) + 10.0);
+        let unfold = Unfold::new(
+            &footwall,
+            &hangingwall,
+            UnfoldMode::Proportional,
+            Some(Reference::Footwall),
+            false,
+        )
+        .unwrap();
+        let points: Vec<[f64; 3]> = [20.0, 50.0, 80.0, 95.0]
+            .into_iter()
+            .flat_map(|x| [20.0, 50.0, 95.0].map(|y| [x, y, z(x, y) + 5.0]))
+            .collect();
+        let back = unfold.inverse(&unfold.transform(&points));
+        for (p, q) in points.iter().zip(back) {
+            assert!(
+                q.iter().all(|v| v.is_finite()) && (0..3).all(|a| (p[a] - q[a]).abs() < 1e-4),
+                "{p:?} {q:?}"
+            );
+        }
     }
 
     #[test]

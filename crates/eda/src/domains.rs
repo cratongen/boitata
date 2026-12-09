@@ -560,8 +560,9 @@ pub fn wcss(columns: &[Vec<f64>], labels: &[Option<u32>]) -> Result<f64> {
 
 /// Mean over the labelled samples of the entropy of the labels among each
 /// sample and its `neighbors` nearest labelled samples, divided by `ln k`
-/// for `k` domains so that it lies in [0, 1]: 0 when no neighborhood
-/// straddles a contact, 1 when every neighborhood holds all domains equally.
+/// for `k` the number of distinct labels, so that it lies in [0, 1]: 0 when
+/// no neighborhood straddles a contact, 1 when every neighborhood holds all
+/// domains equally.
 pub fn spatial_entropy(
     coords: &[[f64; 3]],
     labels: &[Option<u32>],
@@ -574,14 +575,14 @@ pub fn spatial_entropy(
     if rows.len() < 2 || neighbors == 0 {
         return invalid("needs two labelled samples and neighbors > 0");
     }
-    let k = rows
-        .iter()
-        .filter_map(|&i| labels[i])
-        .max()
-        .map_or(0, |c| c as usize + 1);
-    if k < 2 {
+    let mut codes: Vec<u32> = rows.iter().map(|&i| labels[i].expect("labelled")).collect();
+    codes.sort_unstable();
+    codes.dedup();
+    if codes.len() < 2 {
         return Ok(0.0);
     }
+    let k = *codes.last().expect("two labels") as usize + 1;
+    let domains = codes.len();
     let points: Vec<[f64; 3]> = rows.iter().map(|&i| coords[i]).collect();
     let near = neighbor_lists(&points, neighbors.min(rows.len() - 1))?;
     let local: Vec<f64> = (0..rows.len())
@@ -600,7 +601,7 @@ pub fn spatial_entropy(
                     p * p.ln()
                 })
                 .sum::<f64>()
-                / (k as f64).ln()
+                / (domains as f64).ln()
         })
         .collect();
     Ok(local.iter().sum::<f64>() / rows.len() as f64)
@@ -707,6 +708,15 @@ mod tests {
         let contiguous = spatial_entropy(&coords, &split, 1).unwrap();
         assert!(contiguous < spatial_entropy(&coords, &alternating, 1).unwrap());
         assert_eq!(spatial_entropy(&coords, &[Some(0); 8], 2).unwrap(), 0.0);
+    }
+
+    #[test]
+    fn spatial_entropy_uses_the_distinct_label_count() {
+        // Two points, codes 100 and 200. Each neighborhood holds both, so the
+        // normalized entropy is 1. Dividing by ln(201) would give ln(2)/ln(201).
+        let coords = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+        let h = spatial_entropy(&coords, &[Some(100), Some(200)], 1).unwrap();
+        assert!((h - 1.0).abs() < 1e-12, "{h}");
     }
 
     #[test]

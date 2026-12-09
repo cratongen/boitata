@@ -270,10 +270,6 @@ impl SolidTester {
         self
     }
 
-    pub fn triangle_count(&self) -> usize {
-        self.triangles.len()
-    }
-
     /// The solid's axis-aligned bounds.
     pub fn bounds(&self) -> Aabb {
         self.bounds
@@ -527,26 +523,19 @@ pub(crate) mod tests {
         }
     }
 
+    /// Classification is the winding number: 1 inside, 0 outside, including a
+    /// walk out from a face (unsigned solid angles used to read that shell as
+    /// inside) and an inward-wound copy of the same solid.
     #[test]
-    fn contains_separates_inside_from_outside() {
+    fn classification_is_the_winding_number_without_a_halo() {
         let solid = SolidTester::new(&cube(0.0, 10.0)).expect("valid mesh");
-
         assert!(solid.contains([5.0, 5.0, 5.0]), "center");
         assert!(solid.contains([0.5, 0.5, 0.5]), "inside near a corner");
         assert!(solid.contains([5.0, 5.0, 9.5]), "inside just under a face");
-
         assert!(!solid.contains([5.0, 5.0, 10.5]), "just outside a face");
         assert!(!solid.contains([-0.5, 5.0, 5.0]), "just outside -X");
         assert!(!solid.contains([5.0, 5.0, 50.0]), "far above");
         assert!(!solid.contains([100.0, 100.0, 100.0]), "far away");
-    }
-
-    /// Regression: summing *unsigned* solid angles makes the total approach 2π
-    /// just outside any face, so points in a shell around the solid read as
-    /// inside. Walk out from a face and check the flip happens at the face.
-    #[test]
-    fn no_false_inside_halo_around_the_surface() {
-        let solid = SolidTester::new(&cube(0.0, 10.0)).expect("valid mesh");
         for step in 1..=20 {
             let z = 10.0 + step as f64 * 0.25;
             assert!(
@@ -554,77 +543,66 @@ pub(crate) mod tests {
                 "point {z} above the top face must be outside"
             );
         }
-    }
-
-    #[test]
-    fn winding_number_is_one_inside_and_zero_outside() {
-        let solid = SolidTester::new(&cube(0.0, 10.0)).expect("valid mesh");
         assert!((solid.winding_number([5.0, 5.0, 5.0]).abs() - 1.0).abs() < 1e-9);
         assert!(solid.winding_number([5.0, 5.0, 25.0]).abs() < 1e-9);
+
+        let inward = SolidTester::new(&inverted_cube(0.0, 10.0)).expect("valid mesh");
+        assert!(inward.contains([5.0, 5.0, 5.0]));
+        assert!(!inward.contains([5.0, 5.0, 10.5]));
     }
 
-    /// Imported solids are often wound inward; that mesh describes the same
-    /// volume and must classify the same way.
+    /// Midpoint sampling on an axis-aligned cube hits the covered fraction:
+    /// all, none, a face, a corner, a quarter cut, and a negative size.
     #[test]
-    fn inward_wound_mesh_classifies_the_same() {
-        let solid = SolidTester::new(&inverted_cube(0.0, 10.0)).expect("valid mesh");
-        assert!(solid.contains([5.0, 5.0, 5.0]));
-        assert!(!solid.contains([5.0, 5.0, 10.5]));
-    }
-
-    #[test]
-    fn block_fully_inside_is_exactly_one() {
+    fn block_proportion_matches_the_covered_fraction() {
         let solid = SolidTester::new(&cube(0.0, 100.0)).expect("valid mesh");
-        let block = solid.evaluate_block([50.0, 50.0, 50.0], [10.0, 10.0, 10.0], [4; 3]);
-        assert_eq!(block.proportion, 1.0);
-        assert!(block.centroid_inside);
-    }
-
-    #[test]
-    fn block_clear_of_the_solid_is_exactly_zero() {
-        let solid = SolidTester::new(&cube(0.0, 100.0)).expect("valid mesh");
-        let block = solid.evaluate_block([500.0, 500.0, 500.0], [10.0, 10.0, 10.0], [4; 3]);
-        assert_eq!(block.proportion, 0.0);
-        assert!(!block.centroid_inside);
-    }
-
-    /// Cube-in-cube: a block straddling a face of an axis-aligned solid has an
-    /// exact answer, and midpoint sampling on an aligned split hits it.
-    #[test]
-    fn block_straddling_a_face_is_half() {
-        let solid = SolidTester::new(&cube(0.0, 100.0)).expect("valid mesh");
-        // Block centered on the z = 100 face: exactly half its volume is inside.
-        let block = solid.evaluate_block([50.0, 50.0, 100.0], [10.0, 10.0, 10.0], [4; 3]);
-        assert!(
-            (block.proportion - 0.5).abs() < 1e-9,
-            "expected 0.5, got {}",
-            block.proportion
-        );
-    }
-
-    #[test]
-    fn block_over_a_corner_is_an_eighth() {
-        let solid = SolidTester::new(&cube(0.0, 100.0)).expect("valid mesh");
-        // Centered on the (100, 100, 100) corner: one octant of the block is in.
-        let block = solid.evaluate_block([100.0, 100.0, 100.0], [10.0, 10.0, 10.0], [4; 3]);
-        assert!(
-            (block.proportion - 0.125).abs() < 1e-9,
-            "expected 0.125, got {}",
-            block.proportion
-        );
-    }
-
-    /// A quarter-covered block: the solid's face cuts the block at 25% along Z.
-    #[test]
-    fn partial_coverage_tracks_the_cut_position() {
-        let solid = SolidTester::new(&cube(0.0, 100.0)).expect("valid mesh");
-        // Block from z = 97.5 to 107.5 — 2.5 of its 10 units are inside.
-        let block = solid.evaluate_block([50.0, 50.0, 102.5], [10.0, 10.0, 10.0], [8; 3]);
-        assert!(
-            (block.proportion - 0.25).abs() < 1e-9,
-            "expected 0.25, got {}",
-            block.proportion
-        );
+        let cases = [
+            ([50.0, 50.0, 50.0], [10.0, 10.0, 10.0], [4, 4, 4], 1.0, true),
+            (
+                [500.0, 500.0, 500.0],
+                [10.0, 10.0, 10.0],
+                [4, 4, 4],
+                0.0,
+                false,
+            ),
+            (
+                [50.0, 50.0, 100.0],
+                [10.0, 10.0, 10.0],
+                [4, 4, 4],
+                0.5,
+                false,
+            ),
+            (
+                [100.0, 100.0, 100.0],
+                [10.0, 10.0, 10.0],
+                [4, 4, 4],
+                0.125,
+                false,
+            ),
+            (
+                [50.0, 50.0, 102.5],
+                [10.0, 10.0, 10.0],
+                [8, 8, 8],
+                0.25,
+                false,
+            ),
+        ];
+        for (center, size, disc, proportion, centroid) in cases {
+            let block = solid.evaluate_block(center, size, disc);
+            assert!(
+                (block.proportion - proportion).abs() < 1e-9,
+                "expected {proportion}, got {}",
+                block.proportion
+            );
+            if proportion == 0.0 || proportion == 1.0 {
+                assert_eq!(block.centroid_inside, centroid);
+            }
+        }
+        let small = SolidTester::new(&cube(0.0, 10.0)).unwrap();
+        let face = small.evaluate_block([10.0, 5.0, 5.0], [2.0, 2.0, 2.0], [4, 4, 4]);
+        let flipped = small.evaluate_block([10.0, 5.0, 5.0], [-2.0, 2.0, 2.0], [4, 4, 4]);
+        assert_eq!(face.proportion, 0.5);
+        assert_eq!(flipped.proportion, face.proportion);
     }
 
     /// A solid smaller than the block it sits in still registers: the cheap

@@ -449,27 +449,19 @@ mod tests {
     }
 
     #[test]
-    fn distance_to_triangle_face() {
+    fn distance_to_a_face_a_vertex_and_the_interior() {
         let m = tetra();
         // Point straight below the base (z = -2) → distance 2 to the z=0 face.
-        let d = distance_to(&m, &(0.2, 0.2, -2.0)).unwrap();
-        assert!((d - 2.0).abs() < 1e-9, "distance {d}");
-    }
-
-    #[test]
-    fn distance_to_vertex() {
-        let m = tetra();
+        let face = distance_to(&m, &(0.2, 0.2, -2.0)).unwrap();
+        assert!((face - 2.0).abs() < 1e-9, "distance {face}");
         // Far along +x from vertex (1,0,0).
-        let d = distance_to(&m, &(4.0, 0.0, 0.0)).unwrap();
-        assert!((d - 3.0).abs() < 1e-9, "distance {d}");
-    }
-
-    #[test]
-    fn signed_distance_inside_negative() {
-        let m = tetra();
-        let inside = (0.1, 0.1, 0.1);
-        let sd = signed_distance_to(&m, &inside).unwrap();
-        assert!(sd < 0.0, "signed distance {sd} should be negative inside");
+        let vertex = distance_to(&m, &(4.0, 0.0, 0.0)).unwrap();
+        assert!((vertex - 3.0).abs() < 1e-9, "distance {vertex}");
+        let inside = signed_distance_to(&m, &(0.1, 0.1, 0.1)).unwrap();
+        assert!(
+            inside < 0.0,
+            "signed distance {inside} should be negative inside"
+        );
         let outside = signed_distance_to(&m, &(2.0, 2.0, 2.0)).unwrap();
         assert!(outside > 0.0);
     }

@@ -293,14 +293,6 @@ impl HermiteKriging {
         }
         [g.x, g.y, g.z]
     }
-
-    pub fn sample_count(&self) -> usize {
-        self.value_locs.len()
-    }
-
-    pub fn derivative_count(&self) -> usize {
-        self.derivative_locs.len()
-    }
 }
 
 fn cov(vg: &Variogram, p: &[f64; 3], q: &[f64; 3]) -> f64 {

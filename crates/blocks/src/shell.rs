@@ -137,15 +137,6 @@ impl Orientation {
         Ok(Orientation { u, v, w })
     }
 
-    pub fn is_identity(&self) -> bool {
-        *self == Self::IDENTITY
-    }
-
-    /// Rotation about +Z this orientation represents, radians. Reporting only.
-    pub fn azimuth(&self) -> f64 {
-        self.u[1].atan2(self.u[0])
-    }
-
     /// World point -> grid space.
     fn to_local(self, p: [f64; 3]) -> [f64; 3] {
         [dot(&self.u, &p), dot(&self.v, &p), dot(&self.w, &p)]
@@ -860,21 +851,6 @@ where
     (best.1 >= ORIENTATION_MIN_SCORE).then(|| Orientation::from_azimuth(best.0))
 }
 
-/// Face count of a model's skin without building it — used to decide whether
-/// a shell is worth returning before paying to extract one.
-pub fn estimate_shell_faces<F, I>(
-    blocks: F,
-    limits: &ShellLimits,
-    orientation: &Orientation,
-) -> Result<usize>
-where
-    F: Fn() -> I,
-    I: Iterator<Item = ShellBlock>,
-{
-    let mesh = extract_shell(blocks, None, &ShellFilter::default(), limits, orientation)?;
-    Ok(mesh.face_count())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1392,7 +1368,7 @@ mod tests {
             let blocks = rotated_grid(6, 7, 3, 10.0, degrees);
             let found = infer_orientation(|| blocks.iter().copied())
                 .unwrap_or_else(|| panic!("{degrees} deg should be detected"));
-            let recovered = found.azimuth().to_degrees();
+            let recovered = found.u[1].atan2(found.u[0]).to_degrees();
             assert!(
                 (recovered - degrees).abs() < 0.05,
                 "expected ~{degrees} deg, inferred {recovered} deg"
@@ -1411,22 +1387,18 @@ mod tests {
     }
 
     #[test]
-    fn infer_orientation_leaves_an_upright_model_alone() {
-        let blocks = cube_grid(6, 6, 3, 10.0);
-        assert!(infer_orientation(|| blocks.iter().copied()).is_none());
-    }
-
-    #[test]
-    fn infer_orientation_declines_a_model_that_is_not_a_grid() {
+    fn infer_orientation_declines_what_is_not_a_rotated_grid() {
+        let upright = cube_grid(6, 6, 3, 10.0);
+        assert!(infer_orientation(|| upright.iter().copied()).is_none());
         // Jittered centroids sit on no lattice at any angle; guessing one would
         // be worse than reporting that the model cannot be shelled.
-        let mut blocks = cube_grid(6, 6, 3, 10.0);
-        for (i, block) in blocks.iter_mut().enumerate() {
+        let mut jittered = cube_grid(6, 6, 3, 10.0);
+        for (i, block) in jittered.iter_mut().enumerate() {
             let jitter = ((i * 37) % 100) as f64 / 100.0 * 4.0;
             block.centroid[0] += jitter;
             block.centroid[1] -= jitter;
         }
-        assert!(infer_orientation(|| blocks.iter().copied()).is_none());
+        assert!(infer_orientation(|| jittered.iter().copied()).is_none());
     }
 
     #[test]
@@ -1460,7 +1432,7 @@ mod tests {
         }
         let found =
             infer_orientation(|| blocks.iter().copied()).expect("sub-blocked model should detect");
-        assert!((found.azimuth().to_degrees() - degrees).abs() < 0.05);
+        assert!((found.u[1].atan2(found.u[0]).to_degrees() - degrees).abs() < 0.05);
     }
 
     #[test]

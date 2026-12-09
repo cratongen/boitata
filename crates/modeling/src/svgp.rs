@@ -2083,12 +2083,8 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_constraint_set_is_refused() {
-        assert!(Svgp::fit(&ConstraintSet::new(), &spec(16)).is_err());
-    }
-
-    #[test]
     fn nonsense_parameters_are_refused() {
+        assert!(Svgp::fit(&ConstraintSet::new(), &spec(16)).is_err());
         let set = shell_set(10.0);
         assert!(
             Svgp::fit(

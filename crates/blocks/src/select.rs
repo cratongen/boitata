@@ -230,33 +230,24 @@ mod tests {
     }
 
     #[test]
-    fn rl_window_constrains_elevation() {
+    fn rl_windows_constrain_elevation_and_reject_an_inversion() {
         let ring = square(0.0, 10.0, 0.0);
-        let sel =
-            PolygonSelector::new(&[&ring], false, Some(100.0), Some(200.0)).expect("selector");
-        assert!(sel.contains([5.0, 5.0, 150.0]));
-        assert!(sel.contains([5.0, 5.0, 100.0]), "window is inclusive");
-        assert!(sel.contains([5.0, 5.0, 200.0]), "window is inclusive");
-        assert!(!sel.contains([5.0, 5.0, 99.9]));
-        assert!(!sel.contains([5.0, 5.0, 200.1]));
-        // Still outside in plan even at a valid RL.
-        assert!(!sel.contains([50.0, 5.0, 150.0]));
-    }
-
-    #[test]
-    fn one_sided_rl_windows_work() {
-        let ring = square(0.0, 10.0, 0.0);
-        let above = PolygonSelector::new(&[&ring], false, Some(100.0), None).expect("selector");
-        assert!(above.contains([5.0, 5.0, 5000.0]));
-        assert!(!above.contains([5.0, 5.0, 0.0]));
-        let below = PolygonSelector::new(&[&ring], false, None, Some(100.0)).expect("selector");
-        assert!(below.contains([5.0, 5.0, -5000.0]));
-        assert!(!below.contains([5.0, 5.0, 101.0]));
-    }
-
-    #[test]
-    fn inverted_rl_window_is_rejected() {
-        let ring = square(0.0, 10.0, 0.0);
+        let cases = [
+            (Some(100.0), Some(200.0), [5.0, 5.0, 150.0], true),
+            (Some(100.0), Some(200.0), [5.0, 5.0, 100.0], true),
+            (Some(100.0), Some(200.0), [5.0, 5.0, 200.0], true),
+            (Some(100.0), Some(200.0), [5.0, 5.0, 99.9], false),
+            (Some(100.0), Some(200.0), [5.0, 5.0, 200.1], false),
+            (Some(100.0), Some(200.0), [50.0, 5.0, 150.0], false),
+            (Some(100.0), None, [5.0, 5.0, 5000.0], true),
+            (Some(100.0), None, [5.0, 5.0, 0.0], false),
+            (None, Some(100.0), [5.0, 5.0, -5000.0], true),
+            (None, Some(100.0), [5.0, 5.0, 101.0], false),
+        ];
+        for (lo, hi, point, inside) in cases {
+            let sel = PolygonSelector::new(&[&ring], false, lo, hi).expect("selector");
+            assert_eq!(sel.contains(point), inside, "{point:?} in {lo:?}..{hi:?}");
+        }
         let err = PolygonSelector::new(&[&ring], false, Some(200.0), Some(100.0))
             .expect_err("inverted window");
         assert!(err.to_string().contains("inverted"), "got: {err}");

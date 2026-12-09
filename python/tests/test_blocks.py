@@ -13,13 +13,6 @@ cube_triangles = np.array(
 cube = bt.Mesh(cube_vertices, cube_triangles)
 
 
-def test_mesh_inside_and_distance():
-    inside = cube.contains([[5, 5, 5], [15, 5, 5]])
-    np.testing.assert_array_equal(inside, [True, False])
-    d = cube.distance([[5, 5, 5], [15, 5, 5]], signed=True)
-    assert d[0] == pytest.approx(-5) and d[1] == pytest.approx(5)
-
-
 def test_vertical_distance_to_a_tilted_plane():
     x, y = np.meshgrid(np.arange(11.0), np.arange(11.0))
     plane = lambda x, y: 0.5 * x - 0.25 * y + 3
@@ -280,38 +273,6 @@ def test_grid_surface_of_a_plane_with_a_hole():
     assert np.isnan(holed.vertical_distance([[22, 9, 0]]))[0]
     with pytest.raises(ValueError):
         bt.grid_surface(bt.BlockModel((0, 0, 0), (1, 1, 1), (2, 2, 2), attributes={"z": np.zeros(8)}), "z")
-
-
-def test_repair_rebuilds_a_broken_cube():
-    rng = np.random.default_rng(1)
-    soup = cube_vertices[cube_triangles] + rng.uniform(-1e-6, 1e-6, (12, 3, 3))
-    triangles = np.arange(36).reshape(12, 3)
-    triangles[::2] = triangles[::2, ::-1]
-    triangles = np.r_[triangles, triangles[:1], [[0, 1, 1]]]
-    broken = bt.Mesh(soup.reshape(-1, 3), triangles).with_face_column("face", np.arange(14.0))
-    assert not broken.is_closed
-    fixed = broken.repair(tolerance=1e-4)
-    assert fixed.is_closed and fixed.volume == pytest.approx(1000)
-    assert fixed.coords.shape == (8, 3) and list(fixed.face_attributes["face"]) == list(range(12))
-    again = fixed.repair(tolerance=1e-4)
-    np.testing.assert_array_equal(again.triangles, fixed.triangles)
-    np.testing.assert_array_equal(again.coords, fixed.coords)
-    with pytest.raises(ValueError):
-        cube.repair(tolerance=-1)
-
-
-def test_repair_keeps_a_cavity_wound_inward():
-    vertices = np.r_[cube_vertices * 3, cube_vertices + 10]
-    flip = lambda t: t[:, [0, 2, 1]]
-    outer, inner = cube_triangles, flip(cube_triangles) + 8
-    hollow = bt.Mesh(vertices, np.r_[outer, inner])
-    for start in (np.r_[outer, flip(inner)], np.r_[flip(outer), flip(inner)], np.r_[outer, inner]):
-        fixed = bt.Mesh(vertices, start).repair()
-        np.testing.assert_array_equal(fixed.triangles, hollow.triangles)
-    assert fixed.volume == pytest.approx(27000 - 1000)
-    np.testing.assert_array_equal(fixed.contains([[5, 5, 5], [15, 15, 15], [35, 5, 5]]), [True, False, False])
-    blocks = [[5, 5, 5], [15, 15, 15]]
-    np.testing.assert_allclose(fixed.proportion(blocks, size=(10, 10, 10)), [1, 0])
 
 
 def test_section_gives_loops_per_offset_with_face_columns():

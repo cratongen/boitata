@@ -602,11 +602,6 @@ impl Quilting {
         Ok(self)
     }
 
-    /// The patches covering the grid, after clamping.
-    pub fn patches(&self) -> &PatchGrid {
-        &self.patches
-    }
-
     /// Number of nodes holding a hard datum.
     pub fn n_hard(&self) -> usize {
         self.hard.len()
@@ -1275,12 +1270,9 @@ mod tests {
             [4, 4, 1],
             (0..16).map(|i| (i % 3 != 0).then_some(1.0)).collect(),
         );
-        let ti = TrainingImage::categorical(&holes, "v").unwrap();
-        assert!(Quilting::new(&ti, &grid, &[], &params(3)).is_err());
-    }
+        let categorical = TrainingImage::categorical(&holes, "v").unwrap();
+        assert!(Quilting::new(&categorical, &grid, &[], &params(3)).is_err());
 
-    #[test]
-    fn soft_and_secondary_inputs_are_checked() {
         let ti = channels([30, 30, 1]);
         let grid = lattice([10, 10, 1]);
         for weight in [-1.0, f64::INFINITY] {

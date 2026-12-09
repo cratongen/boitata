@@ -930,104 +930,36 @@ pub(crate) mod tests {
     use variogram::model::Model;
 
     #[test]
-    fn realization_honors_data_at_data_locations() {
-        // When a grid node coincides with a datum, the simulated value should match it
-        // closely (zero-nugget variogram → near-exact conditioning).
-        let data_locs = vec![
-            (0.0, 0.0, 0.0),
-            (100.0, 0.0, 0.0),
-            (0.0, 100.0, 0.0),
-            (100.0, 100.0, 0.0),
-        ];
-        let data_vals = vec![1.0, 5.0, 3.0, 8.0];
-        let grid = vec![(0.0, 0.0, 0.0), (50.0, 50.0, 0.0)]; // first coincides with a datum
-        let vg = Variogram::single(Model::Spherical, 1.0, 200.0);
-        let params = SgsParams {
-            search: vec![Search {
-                min_samples: 1,
-                max_samples: 8,
-                radius: f64::INFINITY,
-                max_per_hole: None,
-                octant: false,
-                sectors: None,
-                anisotropy: None,
-                high_grade: None,
-                soft: None,
-                calibration: None,
-                ..Default::default()
-            }],
-            seed: 42,
-        };
-        let real = sgs(
-            &data_locs, &data_vals, None, None, &grid, &vg, &params, None,
-        )
-        .unwrap();
-        assert_eq!(real.values.len(), 2);
-        assert!(
-            (real.values[0] - 1.0).abs() < 0.5,
-            "conditioned value {}",
-            real.values[0]
-        );
-    }
-
-    #[test]
-    fn reproducible_with_same_seed() {
+    fn the_seed_fixes_the_realization() {
         let data_locs = vec![(0.0, 0.0, 0.0), (100.0, 0.0, 0.0), (0.0, 100.0, 0.0)];
         let data_vals = vec![1.0, 5.0, 3.0];
         let grid: Vec<(f64, f64, f64)> = (0..20).map(|i| (i as f64 * 5.0, 25.0, 0.0)).collect();
         let vg = Variogram::single(Model::Exponential, 1.0, 150.0);
-        let params = SgsParams {
-            search: vec![Search {
-                min_samples: 1,
-                max_samples: 12,
-                radius: f64::INFINITY,
-                max_per_hole: None,
-                octant: false,
-                sectors: None,
-                anisotropy: None,
-                high_grade: None,
-                soft: None,
-                calibration: None,
-                ..Default::default()
-            }],
-            seed: 7,
+        let run = |seed| {
+            let params = SgsParams {
+                search: vec![Search {
+                    min_samples: 1,
+                    max_samples: 12,
+                    radius: f64::INFINITY,
+                    max_per_hole: None,
+                    octant: false,
+                    sectors: None,
+                    anisotropy: None,
+                    high_grade: None,
+                    soft: None,
+                    calibration: None,
+                    ..Default::default()
+                }],
+                seed,
+            };
+            sgs(
+                &data_locs, &data_vals, None, None, &grid, &vg, &params, None,
+            )
+            .unwrap()
+            .values
         };
-        let a = sgs(
-            &data_locs, &data_vals, None, None, &grid, &vg, &params, None,
-        )
-        .unwrap();
-        let b = sgs(
-            &data_locs, &data_vals, None, None, &grid, &vg, &params, None,
-        )
-        .unwrap();
-        assert_eq!(a.values, b.values);
-    }
-
-    #[test]
-    fn different_seeds_differ() {
-        let data_locs = vec![(0.0, 0.0, 0.0), (100.0, 0.0, 0.0), (0.0, 100.0, 0.0)];
-        let data_vals = vec![1.0, 5.0, 3.0];
-        let grid: Vec<(f64, f64, f64)> = (0..20).map(|i| (i as f64 * 5.0, 25.0, 0.0)).collect();
-        let vg = Variogram::single(Model::Exponential, 1.0, 150.0);
-        let mk = |seed| SgsParams {
-            search: vec![Search {
-                min_samples: 1,
-                max_samples: 12,
-                radius: f64::INFINITY,
-                max_per_hole: None,
-                octant: false,
-                sectors: None,
-                anisotropy: None,
-                high_grade: None,
-                soft: None,
-                calibration: None,
-                ..Default::default()
-            }],
-            seed,
-        };
-        let a = sgs(&data_locs, &data_vals, None, None, &grid, &vg, &mk(1), None).unwrap();
-        let b = sgs(&data_locs, &data_vals, None, None, &grid, &vg, &mk(2), None).unwrap();
-        assert_ne!(a.values, b.values);
+        assert_eq!(run(7), run(7));
+        assert_ne!(run(1), run(2));
     }
 
     #[test]

@@ -90,5 +90,5 @@ pub mod fft;
 pub mod quilting;
 pub mod seam;
 pub use fft::{Correlator, CostFft, CostScratch};
-pub use quilting::{PatchGrid, Quilt, Quilting, QuiltingParams, Term, cost_map};
+pub use quilting::{Quilt, Quilting, QuiltingParams, Term, cost_map};
 pub use seam::{CutGraph, Side, path_cut, path_seam, surface_cut};

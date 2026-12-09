@@ -807,40 +807,6 @@ mod tests {
     }
 
     #[test]
-    fn reproducible_and_valid_categories() {
-        let data_locs = vec![(0.0, 0.0, 0.0), (100.0, 0.0, 0.0), (50.0, 100.0, 0.0)];
-        let data_cats = vec![0, 1, 2];
-        let grid: Vec<(f64, f64, f64)> = (0..15).map(|i| (i as f64 * 8.0, 40.0, 0.0)).collect();
-        let vgs = vec![ind_vg(), ind_vg(), ind_vg()];
-        let params = SisParams {
-            search: Search {
-                min_samples: 1,
-                max_samples: 10,
-                radius: f64::INFINITY,
-                max_per_hole: None,
-                octant: false,
-                sectors: None,
-                anisotropy: None,
-                high_grade: None,
-                soft: None,
-                calibration: None,
-                ..Default::default()
-            },
-            seed: 5,
-        };
-        let a = sis(
-            &data_locs, &data_cats, None, &grid, 3, &vgs, &params, None, None,
-        )
-        .unwrap();
-        let b = sis(
-            &data_locs, &data_cats, None, &grid, 3, &vgs, &params, None, None,
-        )
-        .unwrap();
-        assert_eq!(a.categories, b.categories);
-        assert!(a.categories.iter().all(|&c| c < 3));
-    }
-
-    #[test]
     fn max_per_hole_caps_the_data_of_one_hole() {
         let locs: Vec<_> = (0..10).map(|i| (0.0, 0.0, i as f64)).collect();
         let cats: Vec<usize> = (0..10).map(|i| i % 2).collect();
@@ -1119,6 +1085,7 @@ mod tests {
                     })
             };
             let sequential = run(1, Some(1));
+            assert!(sequential.iter().all(|&c| c < 3));
             for threads in [1, 8] {
                 for batch in [Some(1), Some(3), Some(64), None] {
                     assert_eq!(sequential, run(threads, batch));

@@ -67,8 +67,8 @@ print(
 </details>
 
 ```text
-validation RMSE: ordinary kriging 0.764, collocated cokriging 0.652 mg/kg
-variance of estimates: ordinary kriging 0.457, cokriging 0.710, true 0.690
+validation RMSE: ordinary kriging 0.764, collocated cokriging 0.649 mg/kg
+variance of estimates: ordinary kriging 0.457, cokriging 0.719, true 0.690
 ```
 
 Using Zn at the target lowers the error and removes the smoothing that flattens ordinary kriging:
@@ -116,7 +116,7 @@ print(
 </details>
 
 ```text
-validation RMSE: collocated cokriging 0.652, with local anisotropy 0.659 mg/kg
+validation RMSE: collocated cokriging 0.649, with local anisotropy 0.658 mg/kg
 ```
 
 Full script: [`example_09_09.py`](example_09_09.py)

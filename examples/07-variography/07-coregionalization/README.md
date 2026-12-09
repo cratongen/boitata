@@ -53,9 +53,9 @@ for name, matrix in [("nugget", lmc.nugget)] + [(f"{m} {a:.2f} km", s) for m, a,
 </details>
 
 ```text
-nugget: [[0.076, -2.336], [-2.336, 72.012]], smallest eigenvalue -1.39e-17
-spherical 0.32 km: [[0.668, 10.759], [10.759, 287.019]], smallest eigenvalue 0.264
-spherical 0.99 km: [[0.655, 16.011], [16.011, 409.632]], smallest eigenvalue 0.0291
+nugget: [[0.051, -1.821], [-1.821, 65.24]], smallest eigenvalue 0
+spherical 0.31 km: [[0.694, 10.16], [10.16, 292.997]], smallest eigenvalue 0.341
+spherical 0.99 km: [[0.654, 16.099], [16.099, 410.502]], smallest eigenvalue 0.0226
 ```
 
 Each curve is the fitted LMC's C(0) − C(h). The three experimental variograms follow the shared short and long
@@ -112,7 +112,7 @@ print(
 </details>
 
 ```text
-major axis azimuth 120°, semi-major/major ratio 0.52, major ranges 0.46, 1.45 km
+major axis azimuth 112°, semi-major/major ratio 0.43, major ranges 0.52, 2.18 km
 ```
 
 ## Intrinsic coregionalization
@@ -151,7 +151,7 @@ for name, model in [("intrinsic", icm), ("full LMC", lmc)]:
 intrinsic: sills Cd 1.403, Zn 767, correlation 0.73
   share of the Cd / Zn sill: nugget 0 / 0 %, spherical 0.30 km 50 / 50 %, spherical 0.99 km 50 / 50 %
 full LMC: sills Cd 1.399, Zn 769, correlation 0.75
-  share of the Cd / Zn sill: nugget 5 / 9 %, spherical 0.32 km 48 / 37 %, spherical 0.99 km 47 / 53 %
+  share of the Cd / Zn sill: nugget 4 / 8 %, spherical 0.31 km 50 / 38 %, spherical 0.99 km 47 / 53 %
 ```
 
 Cd puts 83 % of its sill in the short structure, Zn 53 %. The intrinsic model gives both the same 68 %, a
@@ -203,7 +203,7 @@ for name, model in [("intrinsic", icm), ("full LMC", lmc)]:
 
 ```text
  intrinsic: validation RMSE 0.696 mg/kg
-  full LMC: validation RMSE 0.652 mg/kg
+  full LMC: validation RMSE 0.649 mg/kg
 ```
 
 ## Seven metals

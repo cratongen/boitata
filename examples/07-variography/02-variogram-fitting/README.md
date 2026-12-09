@@ -170,19 +170,19 @@ print(joint)
 </details>
 
 ```text
-Variogram  sill 77760.1, 2 structures
-  rotation  azimuth 0.4915°, dip 0°, rake 0°
-  ratios    semi/major 0.343, minor/major 1
+Variogram  sill 77855.8, 2 structures
+  rotation  azimuth 0.604°, dip 0°, rake 0°
+  ratios    semi/major 0.3378, minor/major 1
   structure     sill  major   semi  minor
-  nugget      4206.7
-  spherical  22196.4  13.99  4.798  13.99
-  spherical    51357    115  39.45    115
+  nugget        4800
+  spherical  22080.4  14.59  4.928  14.59
+  spherical  50975.3  117.7  39.75  117.7
 ```
 
-The joint fit puts the major axis at N0°, five degrees off the map's pick, with the same one-third ratio. Its long
-range stops at 115 m, the largest lag, where free ranges are capped unless `ranges` bounds them. Spread over all eight
-directions, it fits the major and minor axes worse than the fits made along them: the dashed curves fall below the
-short lags on both.
+The joint fit puts the major axis at N1°, six degrees off the map's pick, with the same one-third ratio. Its long
+range is 117.7 m, just past the largest lag of 115 m. A free range may run to 1.5 times that lag unless `ranges`
+bounds it. Spread over all eight directions, it fits the major and minor axes worse than the fits made along
+them: the dashed curves fall below the short lags on both.
 
 <details><summary>Python</summary>
 

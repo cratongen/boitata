@@ -48,13 +48,13 @@ print(raw)
 </details>
 
 ```text
-r = 0.866
+r = 0.867
 Variogram  sill 64054.3, 2 structures
   rotation  azimuth 170°, dip 0°, rake 0°
   ratios    semi/major 0.4316, minor/major 1
   structure     sill  major   semi  minor
-  nugget      9443.6
-  spherical   7322.6  10.62  4.585  10.62
+  nugget      8353.9
+  spherical   8412.3  9.803  4.231  9.803
   spherical  47288.1     99  42.73     99
 ```
 
@@ -113,7 +113,7 @@ save(fig, "uniform-conditioning")
 </details>
 
 ```text
-above 300 ppm: uniform conditioning 42.4%, kriged blocks 42.3%, true 38.9%
+above 300 ppm: uniform conditioning 42.5%, kriged blocks 42.3%, true 38.9%
 above 500 ppm: uniform conditioning 19.1%, kriged blocks 14.0%, true 16.9%
 above 800 ppm: uniform conditioning 3.2%, kriged blocks 1.6%, true 2.7%
 ```
@@ -159,8 +159,8 @@ save(fig, "localized")
 </details>
 
 ```text
-kriged: variance 41415, correlation with truth 0.92
-localized: variance 52516, correlation with truth 0.88
+kriged: variance 41441, correlation with truth 0.92
+localized: variance 52556, correlation with truth 0.88
 true blocks: variance 50084
 ```
 

@@ -210,7 +210,7 @@ save(fig, "localized-simulation")
 </details>
 
 ```text
-kriged: variance 41415, correlation with truth 0.92
+kriged: variance 41441, correlation with truth 0.92
 localized: variance 49388, correlation with truth 0.91
 true blocks: variance 50084
 ```

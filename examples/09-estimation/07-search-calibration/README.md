@@ -74,12 +74,12 @@ for i, n in enumerate(counts):
         slope of regression  variance ratio tonnage >= 500 negative
 samples   mean     CV   true scores   true scores   true  weights
       4   0.86   0.92   0.93   0.97   0.95   1.13   1.01    0.000
-      8   0.94   0.97   0.99   0.87   0.86   1.05   0.94   -0.000
-     12   0.97   1.00   1.01   0.84   0.82   1.00   0.89   -0.005
-     16   0.98   1.00   1.02   0.82   0.81   0.94   0.83   -0.015
-     24   0.98   0.99   1.02   0.82   0.80   0.92   0.82   -0.037
-     32   0.98   0.99   1.02   0.82   0.80   0.91   0.81   -0.055
-     48   0.97   0.99   1.02   0.82   0.80   0.95   0.85   -0.074
+      8   0.94   0.97   0.99   0.87   0.86   1.06   0.94   -0.000
+     12   0.97   1.00   1.01   0.84   0.82   1.01   0.89   -0.005
+     16   0.98   1.00   1.02   0.82   0.80   0.94   0.83   -0.014
+     24   0.98   0.99   1.02   0.82   0.80   0.92   0.82   -0.035
+     32   0.98   0.99   1.02   0.82   0.80   0.92   0.82   -0.053
+     48   0.98   0.99   1.02   0.82   0.80   0.94   0.83   -0.072
 ```
 
 Every score moves with the truth. More samples raise the slope, and the cross-validation slope follows the true one;
@@ -205,9 +205,9 @@ for target in (0.85, 0.9, 0.95):
 
 ```text
  target  samples    met  true slope  variance ratio
-   0.85      5.0    99%        0.95            0.92
+   0.85      5.0    99%        0.95            0.91
    0.90      7.6    94%        0.98            0.87
-   0.95     11.5    85%        1.01            0.82
+   0.95     11.6    85%        1.01            0.82
 ```
 
 A higher target takes more samples, raises the true slope and smooths more, as a larger fixed search does. At about

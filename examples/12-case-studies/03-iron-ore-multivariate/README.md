@@ -47,10 +47,10 @@ for code in ["CG", "HF", "HC", "IF", "IC", "LAT", "MAF"]:
 CG      188  58.035   2.593   5.375   0.152   0.325   6.165
 HF      898  66.404   0.909   1.031   0.053   0.321   1.545
 HC     1505  66.186   1.387   0.665   0.035   0.181   0.848
-IF     2285  50.306  23.620   1.219   0.040   0.201   1.526
-IC     3300  40.096  39.835   0.500   0.029   0.115   0.532
+IF     2285  50.308  23.617   1.219   0.040   0.201   1.526
+IC     3300  40.096  39.836   0.500   0.029   0.115   0.532
 LAT     187  35.060  13.559  17.066   0.080   0.156  10.715
-MAF    1358  14.922  42.960  14.716   0.045   0.153   2.939
+MAF    1358  14.936  42.959  14.716   0.045   0.153   2.939
 ```
 
 Friable (`HF`) and compact (`HC`) hematite hold 66 % Fe; friable (`IF`) and compact (`IC`) itabirite are banded
@@ -250,7 +250,7 @@ print(
 </details>
 
 ```text
-largest departure of a block total from 100 %: 5.7e-14
+largest departure of a block total from 100 %: 4.3e-14
 smallest simulated part: 0.028 %
 hematite nodes simulated apart: Fe2O3 + SiO2 above 100 % at 32%
 r(Fe, SiO2): composites -1.00, hematite blocks -0.99, nodes simulated apart -0.00
@@ -339,11 +339,11 @@ save(fig, "reconciliation")
 345 blocks hold blastholes, 6 per block (median)
                    Fe blast  Fe sim Fe drill SiO2 blast SiO2 sim SiO2 drill
 hematite              61.99   57.46    58.73       7.42    13.40      11.85
-friable itabirite     51.04   50.17    52.45      22.84    24.09      21.03
+friable itabirite     51.04   50.25    52.45      22.84    23.96      21.03
 compact itabirite     45.54   47.58    41.79      31.40    28.09      36.98
 87 composites from 8 holes in the window
 Fe variance: blastholes 99, simulated at the blastholes 142, blasthole means per block 80, simulated blocks 42
-blasthole means per block against the mean of the simulations: r 0.76, slope 1.55
+blasthole means per block against the mean of the simulations: r 0.75, slope 1.54
 ```
 
 ![reconciliation](reconciliation.png)

@@ -101,10 +101,10 @@ print(f"PPMT at 500 composites: largest departure from the data {error:.1e}")
 
 ```text
            r   chalcocite q10, q50, q90   tennantite q10, q50, q90  both > q80
-data    0.11        -7.60, -6.07, -2.44        -7.60, -7.60, -4.13       0.055
-PPMT    0.12        -7.60, -6.08, -2.83        -7.60, -7.60, -4.78       0.045
-PCA     0.10        -7.72, -5.74, -2.77        -8.42, -6.94, -4.63       0.090
-PPMT at 500 composites: largest departure from the data 1.5e-07
+data    0.11        -7.60, -6.07, -2.44        -7.60, -7.60, -4.12       0.055
+PPMT    0.14        -7.60, -6.13, -2.46        -7.60, -7.60, -4.36       0.058
+PCA     0.11        -7.74, -5.74, -2.78        -8.40, -6.91, -4.57       0.092
+PPMT at 500 composites: largest departure from the data 3.0e-07
 ```
 
 One realization of each: PPMT rebuilds the L-shaped cloud of the data; PCA spreads a rotated square over it,
@@ -146,8 +146,8 @@ for j, s in enumerate(by_block):
 </details>
 
 ```text
-Log chalcocite (%): variance 3.38 at nodes, 1.77 in 1053 blocks
-Log tennantite (%): variance 1.84 at nodes, 0.85 in 1053 blocks
+Log chalcocite (%): variance 3.95 at nodes, 1.17 in 1053 blocks
+Log tennantite (%): variance 2.35 at nodes, 0.58 in 1053 blocks
 ```
 
 ## Missing variables
@@ -181,7 +181,7 @@ print(f"r {r:.2f}, tennantite q10, q50, q90: " + ", ".join(f"{v:.2f}" for v in n
 
 ```text
 3586 of 7213 composites miss tennantite
-r 0.14, tennantite q10, q50, q90: -7.60, -7.60, -4.62
+r 0.13, tennantite q10, q50, q90: -7.60, -7.60, -4.66
 ```
 
 ## A trend
@@ -233,20 +233,20 @@ print(f"at 300 composites: largest departure from the data {error:.1e}")
 </details>
 
 ```text
-correlation 0.07, data 0.12
+correlation 0.09, data 0.12
 Log chalcocite (%)
                     data   simulated
-quartile 1         -6.85       -6.82
-quartile 2         -6.06       -6.02
-quartile 3         -5.27       -5.31
-quartile 4         -3.69       -3.94
+quartile 1         -6.84       -6.79
+quartile 2         -6.05       -6.08
+quartile 3         -5.27       -5.28
+quartile 4         -3.70       -3.81
 Log tennantite (%)
                     data   simulated
 quartile 1         -7.46       -7.47
-quartile 2         -7.19       -7.30
-quartile 3         -6.69       -6.92
-quartile 4         -5.49       -5.86
-at 300 composites: largest departure from the data 7.7e-07
+quartile 2         -7.19       -7.27
+quartile 3         -6.70       -6.89
+quartile 4         -5.49       -5.78
+at 300 composites: largest departure from the data 6.0e-06
 ```
 
 The simulated correlation, 0.07, is lower than the 0.12 of the composites. Each quartile of the trend keeps the

@@ -48,18 +48,18 @@ BlockModel  regular, 78,000 blocks
   origin  0.5, 0.5, 0
   crs     local grid
   bounds  x 0.5 to 260.5, y 0.5 to 300.5, z 0 to 1
-  column    type     unit  nulls     min     mean     max
-  estimate  float64            0  -1.938    283.1  1547.1
-  variance  float64            0       0  39123.9   72513
-BlockModel  masked, 11,368 of 78,000 blocks
+  column    type     unit  nulls   min     mean      max
+  estimate  float64            0  -1.2    283.6   1547.1
+  variance  float64            0     0  39286.7  72549.3
+BlockModel  masked, 11,377 of 78,000 blocks
   count   260 × 300 × 1
   size    1 × 1 × 1
   origin  0.5, 0.5, 0
   crs     local grid
   bounds  x 7.5 to 259.5, y 0.5 to 300.5, z 0 to 1
   column    type     unit  nulls  min     mean      max
-  estimate  float64            0  500    651.5   1547.1
-  variance  float64            0    0  30212.2  56001.2
+  estimate  float64            0  500    651.2   1547.1
+  variance  float64            0    0  30367.2  56089.7
 ```
 
 The masked model keeps 11368 of the 78000 cells and stores its cell index with the attributes.
@@ -85,15 +85,15 @@ print("same cells:", np.array_equal(back.index, rich.index), "| crs:", back.crs)
  grid.parquet: 1.04 MB
  rich.parquet: 0.16 MB
      grid.csv: 4.04 MB
-BlockModel  masked, 11,368 of 78,000 blocks
+BlockModel  masked, 11,377 of 78,000 blocks
   count   260 × 300 × 1
   size    1 × 1 × 1
   origin  0.5, 0.5, 0
   crs     local grid
   bounds  x 7.5 to 259.5, y 0.5 to 300.5, z 0 to 1
   column    type     unit  nulls  min     mean      max
-  estimate  float64            0  500    651.5   1547.1
-  variance  float64            0    0  30212.2  56001.2
+  estimate  float64            0  500    651.2   1547.1
+  variance  float64            0    0  30367.2  56089.7
 same cells: True | crs: local grid
 ```
 
@@ -126,9 +126,9 @@ shape: (6, 3)
 │ ---           ┆ ---    ┆ ---         │
 │ i64           ┆ f64    ┆ f64         │
 ╞═══════════════╪════════╪═════════════╡
-│ 0             ┆ 371.0  ┆ 0.224       │
-│ 50            ┆ 402.0  ┆ 0.302       │
-│ 100           ┆ 304.0  ┆ 0.135       │
+│ 0             ┆ 372.0  ┆ 0.224       │
+│ 50            ┆ 403.0  ┆ 0.302       │
+│ 100           ┆ 305.0  ┆ 0.135       │
 │ 150           ┆ 266.0  ┆ 0.172       │
 │ 200           ┆ 175.0  ┆ 0.024       │
 │ 250           ┆ 181.0  ┆ 0.017       │

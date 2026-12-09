@@ -57,9 +57,9 @@ print(f"largest |model - sample| correlation: {np.abs(model_corr - sample_corr)[
 </details>
 
 ```text
-nugget             smallest eigenvalue 0.1
-spherical 0.48 km  smallest eigenvalue -2.2e-14
-spherical 1.03 km  smallest eigenvalue -4.5e-14
+nugget             smallest eigenvalue 0.11
+spherical 0.48 km  smallest eigenvalue -6.6e-15
+spherical 1.03 km  smallest eigenvalue -8.6e-15
 largest |model - sample| correlation: 0.03
 ```
 

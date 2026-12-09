@@ -219,7 +219,7 @@ print(
 # <figure class="bt-figure">
 # --8<-- "svg/l03-anisotropy.svg"
 # <figcaption><b>Figure 5.</b> Left, the anisotropy ellipse of the model fitted below, drawn to scale: major range
-# 115 m at azimuth 0°, minor range 39 m. Right, a dip of 30° in a vertical section.</figcaption>
+# 118 m at azimuth 1°, minor range 40 m. Right, a dip of 30° in a vertical section.</figcaption>
 # </figure>
 #
 # `Variogram.fit_directional` fits one anisotropic model to experimental variograms in several directions at once:
@@ -237,9 +237,9 @@ minor = major * model.ratios[0]
 print(f"major axis N{model.rotation[0]:.0f}°, long range {major:.0f} m along it and {minor:.0f} m across it")
 
 # %% [markdown]
-# The joint fit turns the axis to N0°, five degrees from the map's pick, and gives the long structure a range of
-# 115 m along it and 39 m across it: a ratio of one third. The nugget falls to 4 207 ppm², because the short
-# 14 m structure describes the fast early rise. The next figure overlays the ellipse on the variogram map and
+# The joint fit turns the axis to N1°, six degrees from the map's pick, and gives the long structure a range of
+# 118 m along it and 40 m across it: a ratio of one third. The nugget falls to 4 800 ppm², because the short
+# 15 m structure describes the fast early rise. The next figure overlays the ellipse on the variogram map and
 # compares the model with the experimental points along both axes.
 
 # %%
@@ -270,15 +270,15 @@ b.legend(loc="lower right")
 save(fig, "anisotropy")
 
 # %% [markdown]
-# Across the axis (N90°) γ reaches the sill within about 35 m; along it (N0°) it climbs until about 100 m. The
+# Across the axis (N91°) γ reaches the sill within about 35 m; along it (N1°) it climbs until about 100 m. The
 # omnidirectional variogram of the previous section averaged these two curves and hid the difference.
 #
 # !!! key "Key idea"
 #     The variogram describes continuity as a function of both distance and direction. Look in several directions
 #     before you fit, and fit one model whose ellipse explains all of them.
 #
-# The long range stops at 115 m, a little below the largest lag of 120 m; beyond the data, the fit has nothing to
-# hold it. Reading such limits is part of the job: [experimental variograms](../../examples/07-variography/01-experimental-variograms/example_07_01.md)
+# The long range is 118 m, just past the largest lag of 115 m. A free range may run to 1.5 times that lag, and past
+# the data the fit has little to hold it. Reading such limits is part of the job: [experimental variograms](../../examples/07-variography/01-experimental-variograms/example_07_01.md)
 # and [variogram fitting](../../examples/07-variography/02-variogram-fitting/example_07_02.md) walk through
 # them.
 #

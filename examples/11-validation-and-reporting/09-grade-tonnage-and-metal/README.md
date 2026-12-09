@@ -71,7 +71,7 @@ BlockModel  regular, 780 blocks
   origin  0.5, 0.5, -5
   bounds  x 0.5 to 260.5, y 0.5 to 300.5, z -5 to 5
   column  type     unit  nulls      min   mean     max
-  ok      float64            0  -0.7479    284    1118
+  ok      float64            0  -0.2418  284.4  1116.9
   id      float64            0    10.65  325.3  1094.4
   truth   float64            0    9.656  279.5  1209.6
 780 blocks × 2,700 t = 2,106,000 t
@@ -102,9 +102,9 @@ for row in zip(*(curve[c] for c in ("cutoff", "tonnage", "mean_grade", "metal"))
 
 ```text
 ['cutoff', 'tonnage', 'mean_grade', 'metal']
-cutoff   0 ppm: 2.101 Mt at 284.7 ppm = 598.0 t of metal
-cutoff 200 ppm: 1.274 Mt at 409.1 ppm = 521.4 t of metal
-cutoff 400 ppm: 0.548 Mt at 556.4 ppm = 304.9 t of metal
+cutoff   0 ppm: 2.103 Mt at 284.7 ppm = 598.9 t of metal
+cutoff 200 ppm: 1.274 Mt at 409.4 ppm = 521.7 t of metal
+cutoff 400 ppm: 0.553 Mt at 554.8 ppm = 307.1 t of metal
 ```
 
 ??? math "The math"
@@ -150,31 +150,31 @@ for cutoff in (0, 100, 200, 300, 400, 425, 600):
 ```text
 cutoff            model      kt  V ppm  metal t   vs truth:      t  grade  metal
      0      True blocks  2106.0  279.5    588.7              +0.0%  +0.0%  +0.0%
-     0          Kriging  2100.6  284.7    598.0              -0.3%  +1.8%  +1.6%
+     0          Kriging  2103.3  284.7    598.9              -0.1%  +1.9%  +1.7%
      0 Inverse distance  2106.0  325.3    685.1              +0.0% +16.4% +16.4%
    100      True blocks  1547.1  362.5    560.9              +0.0%  +0.0%  +0.0%
-   100          Kriging  1617.3  354.1    572.7              +4.5%  -2.3%  +2.1%
+   100          Kriging  1622.7  353.6    573.8              +4.9%  -2.5%  +2.3%
    100 Inverse distance  1849.5  361.7    668.9             +19.5%  -0.2% +19.3%
    200      True blocks  1171.8  431.8    505.9              +0.0%  +0.0%  +0.0%
-   200          Kriging  1274.4  409.1    521.4              +8.8%  -5.2%  +3.1%
+   200          Kriging  1274.4  409.4    521.7              +8.8%  -5.2%  +3.1%
    200 Inverse distance  1501.2  411.9    618.3             +28.1%  -4.6% +22.2%
    300      True blocks   807.3  514.3    415.2              +0.0%  +0.0%  +0.0%
-   300          Kriging   885.6  478.7    423.9              +9.7%  -6.9%  +2.1%
+   300          Kriging   885.6  478.8    424.0              +9.7%  -6.9%  +2.1%
    300 Inverse distance  1098.9  472.2    518.9             +36.1%  -8.2% +25.0%
    400      True blocks   545.4  595.2    324.6              +0.0%  +0.0%  +0.0%
-   400          Kriging   548.1  556.4    304.9              +0.5%  -6.5%  -6.1%
+   400          Kriging   553.5  554.8    307.1              +1.5%  -6.8%  -5.4%
    400 Inverse distance   669.6  552.3    369.8             +22.8%  -7.2% +13.9%
    425      True blocks   507.6  608.9    309.1              +0.0%  +0.0%  +0.0%
-   425          Kriging   499.5  570.3    284.8              -1.6%  -6.3%  -7.8%
+   425          Kriging   496.8  570.9    283.6              -2.1%  -6.2%  -8.2%
    425 Inverse distance   553.5  581.4    321.8              +9.0%  -4.5%  +4.1%
    600      True blocks   210.6  752.6    158.5              +0.0%  +0.0%  +0.0%
-   600          Kriging   172.8  718.3    124.1             -17.9%  -4.6% -21.7%
-   600 Inverse distance   189.0  732.6    138.5             -10.3%  -2.7% -12.6%
+   600          Kriging   170.1  719.9    122.4             -19.2%  -4.3% -22.7%
+   600 Inverse distance   189.0  732.7    138.5             -10.3%  -2.6% -12.6%
 ```
 
-Read the kriging rows against the truth. At 100 and 200 ppm kriging reports 4.5 % and 8.8 % too many tonnes at a
-grade 2.3 % and 5.2 % too low; the metal is off by 2.1 % and 3.1 %, because the two errors partly cancel.
-From 425 ppm up kriging reports too few tonnes (−1.6 % at 425, −17.9 % at 600). Figure 1 shows why.
+Read the kriging rows against the truth. At 100 and 200 ppm kriging reports 4.9 % and 8.8 % too many tonnes at a
+grade 2.5 % and 5.2 % too low; the metal is off by 2.3 % and 3.1 %, because the two errors partly cancel.
+From 425 ppm up kriging reports too few tonnes (−2.1 % at 425, −19.2 % at 600). Figure 1 shows why.
 
 <figure class="bt-figure">
 --8<-- "svg/w2-smoothing-cutoff.svg"
@@ -235,18 +235,18 @@ for key, unit, scale in (("tonnage", "kt", 1e3), ("mean_grade", "ppm", 1), ("met
 
 ```text
    tonnage: inverse distance   1501.2, kriging   1274.4  kt, change   -226.8 kt (-15.1%); truth   1171.8
-mean_grade: inverse distance    411.9, kriging    409.1 ppm, change     -2.8 ppm (-0.7%); truth    431.8
-     metal: inverse distance    618.3, kriging    521.4   t, change    -96.9 t (-15.7%); truth    505.9
+mean_grade: inverse distance    411.9, kriging    409.4 ppm, change     -2.5 ppm (-0.6%); truth    431.8
+     metal: inverse distance    618.3, kriging    521.7   t, change    -96.6 t (-15.6%); truth    505.9
 ```
 
-Switching to kriging removes 226.8 kt (−15.1 %), 2.8 ppm of grade (−0.7 %) and 96.9 t of metal (−15.7 %).
-Kriging's 521.4 t is still 3.1 % above the true 505.9 t; inverse distance was 22.2 % above it. At cutoff 0, where
-no block is selected out, inverse distance holds 16.4 % more metal than the truth, against 1.6 % for
+Switching to kriging removes 226.8 kt (−15.1 %), 2.5 ppm of grade (−0.6 %) and 96.6 t of metal (−15.6 %).
+Kriging's 521.7 t is still 3.1 % above the true 505.9 t; inverse distance was 22.2 % above it. At cutoff 0, where
+no block is selected out, inverse distance holds 16.4 % more metal than the truth, against 1.7 % for
 kriging: most of its excess is the clustering bias of the previous tutorial.
 
 !!! pitfall "Pitfall: quoting only the tonnage change"
-    "Kriging loses 15.1 % of the tonnes" is not the metal change, which is 15.7 % here. Tonnage alone can
-    get the sign wrong: at 400 ppm kriging reports 0.5 % more tonnes than the truth but 6.1 % less metal.
+    "Kriging loses 15.1 % of the tonnes" is not the metal change, which is 15.6 % here. Tonnage alone can
+    get the sign wrong: at 400 ppm kriging reports 1.5 % more tonnes than the truth but 5.4 % less metal.
     Report tonnes, grade and metal together, each in absolute and relative terms.
 
 !!! check "Check before you move on"
@@ -276,18 +276,18 @@ for name, label in labels.items():
 
 ```text
      True blocks: metal at cutoff 0 588.7 t = sum over blocks 588.7 t; above 200 ppm 505.9 t in 434 blocks
-         Kriging: metal at cutoff 0 598.0 t = sum over blocks 598.0 t; above 200 ppm 521.4 t in 472 blocks
+         Kriging: metal at cutoff 0 598.9 t = sum over blocks 598.9 t; above 200 ppm 521.7 t in 472 blocks
 Inverse distance: metal at cutoff 0 685.1 t = sum over blocks 685.1 t; above 200 ppm 618.3 t in 556 blocks
 ```
 
-All three models balance: for kriging, 598.0 t in the whole model, 521.4 t of it in the 472 blocks above
+All three models balance: for kriging, 598.9 t in the whole model, 521.7 t of it in the 472 blocks above
 200 ppm. A metal figure that does not balance usually means blocks without a grade (null) were counted in the
 tonnes, or the density was applied twice.
 
 ## The decision
 
-Report the kriging: 1 274.4 kt at 409.1 ppm, 521.4 t of metal above 200 ppm. The change from the scoping
-model is −96.9 t of metal (−15.7 %), which the clustering bias found in [compare two estimates](../../11-validation-and-reporting/08-compare-two-estimates/README.md)
+Report the kriging: 1 274.4 kt at 409.4 ppm, 521.7 t of metal above 200 ppm. The change from the scoping
+model is −96.6 t of metal (−15.6 %), which the clustering bias found in [compare two estimates](../../11-validation-and-reporting/08-compare-two-estimates/README.md)
 explains. The remaining smoothing (too many tonnes at too low a grade at this cutoff) is a change-of-support
 problem: the [discrete Gaussian model](../../09-estimation/16-discrete-gaussian-model/README.md) and
 [uniform conditioning](../../09-estimation/17-uniform-conditioning/README.md) estimate the tonnage a

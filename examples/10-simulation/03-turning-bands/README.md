@@ -69,7 +69,7 @@ for name, reals, seconds in (("SGS", by_sgs, sgs_seconds), ("turning bands", by_
 
 ```text
           SGS: 20 realizations in 0.01 s, mean 275 ppm, variance 62513 ppm²
-turning bands: 20 realizations in 0.08 s, mean 272 ppm, variance 59750 ppm²
+turning bands: 20 realizations in 0.04 s, mean 272 ppm, variance 59750 ppm²
 ```
 
 Both follow the same high-grade trends, with the same short-scale scatter:

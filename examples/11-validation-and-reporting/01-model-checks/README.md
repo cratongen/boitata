@@ -49,7 +49,7 @@ print(
 </details>
 
 ```text
-blocks 284.0 ppm, declustered samples 284.9 ppm, bias -0.3%; true blocks 279.5 ppm
+blocks 284.4 ppm, declustered samples 284.9 ppm, bias -0.2%; true blocks 279.5 ppm
 ```
 
 ## Distributions
@@ -77,7 +77,7 @@ for row in zip(
                  n   mean    CV   P10   P50    P90  mean diff var. ratio
 naive          470    428  0.65    41   411    795     +50.1%       1.22
 declustered    470    285  0.89     3   234    676      +0.0%       1.00
-model          780    284  0.71    48   262    561      -0.3%       0.64
+model          780    284  0.71    49   262    561      -0.2%       0.63
 reference      780    280  0.81    37   224    602      -1.9%       0.79
 ```
 

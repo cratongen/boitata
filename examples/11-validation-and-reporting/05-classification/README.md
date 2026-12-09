@@ -93,10 +93,10 @@ print(f"{np.mean(smoothed != by_kriging):.1%} of blocks change class in smoothin
 
 ```text
            spacing  kriging  smoothed
- measured    26.0%    35.2%    35.3%
-indicated    57.0%    56.7%    56.9%
- inferred    17.0%     8.1%     7.8%
-0.8% of blocks change class in smoothing
+ measured    26.0%    35.4%    35.5%
+indicated    57.0%    56.6%    56.7%
+ inferred    17.0%     8.0%     7.8%
+0.6% of blocks change class in smoothing
 ```
 
 Spacing alone puts the infill, 26 % of the blocks, in measured, and the lease edge beyond the last holes in

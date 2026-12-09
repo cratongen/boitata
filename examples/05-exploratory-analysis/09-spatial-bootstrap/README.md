@@ -59,8 +59,8 @@ Variogram  sill 1, 1 structure
   structure    sill   range
   nugget     0.1976
   spherical  0.8024  8812.5
-independent: standard deviation of the mean 0.039 m
-    spatial: standard deviation of the mean 0.379 m
+independent: standard deviation of the mean 0.044 m
+    spatial: standard deviation of the mean 0.364 m
         σ/√n: 0.038 m
 ```
 
@@ -126,15 +126,15 @@ save(fig, "ranges")
 </details>
 
 ```text
-range     250 m: spread 0.044 m, effective holes 225
-range     500 m: spread 0.053 m, effective holes 157
-range    1000 m: spread 0.079 m, effective holes 70
-range    2000 m: spread 0.140 m, effective holes 22
-range    3000 m: spread 0.197 m, effective holes 11
-range    5000 m: spread 0.296 m, effective holes 5
-range    8000 m: spread 0.412 m, effective holes 3
-range   15000 m: spread 0.551 m, effective holes 1
-range   50000 m: spread 0.659 m, effective holes 1
+range     250 m: spread 0.046 m, effective holes 211
+range     500 m: spread 0.049 m, effective holes 182
+range    1000 m: spread 0.067 m, effective holes 99
+range    2000 m: spread 0.121 m, effective holes 30
+range    3000 m: spread 0.175 m, effective holes 14
+range    5000 m: spread 0.274 m, effective holes 6
+range    8000 m: spread 0.394 m, effective holes 3
+range   15000 m: spread 0.537 m, effective holes 2
+range   50000 m: spread 0.652 m, effective holes 1
 ```
 
 ![ranges](ranges.png)
@@ -164,8 +164,8 @@ for name, v in (("independent", nugget), ("spatial", variogram)):
 </details>
 
 ```text
-independent: P10 172 Mt, P50 177 Mt, P90 182 Mt; thicker than 2 m 32% to 39%
-    spatial: P10 128 Mt, P50 172 Mt, P90 227 Mt; thicker than 2 m 8% to 66%
+independent: P10 171 Mt, P50 177 Mt, P90 183 Mt; thicker than 2 m 31% to 40%
+    spatial: P10 131 Mt, P50 174 Mt, P90 225 Mt; thicker than 2 m 9% to 65%
 ```
 
 Independent resampling promises the tonnage within a few percent; with the spatial correlation the P10 to P90 range is

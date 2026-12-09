@@ -86,7 +86,7 @@ BlockModel  regular, 780 blocks
   origin  0.5, 0.5, 0
   bounds  x 0.5 to 260.5, y 0.5 to 300.5, z 0 to 1
   column  type     unit  nulls      min   mean     max
-  ok      float64            0  -0.7479    284    1118
+  ok      float64            0  -0.2418  284.4  1116.9
   id      float64            0    10.65  325.3  1094.4
 unestimated blocks: kriging 0, inverse distance 0
 ```
@@ -109,7 +109,7 @@ for name, estimate in (("kriging", ok), ("inverse distance", idw)):
 </details>
 
 ```text
-         kriging: blocks 284.0 ppm, declustered samples 284.9 ppm, bias -0.3%
+         kriging: blocks 284.4 ppm, declustered samples 284.9 ppm, bias -0.2%
 inverse distance: blocks 325.3 ppm, declustered samples 284.9 ppm, bias +14.2%
 ```
 
@@ -171,7 +171,7 @@ print(
 </details>
 
 ```text
-inverse distance is higher in 79% of the blocks; mean difference +41.3 ppm
+inverse distance is higher in 79% of the blocks; mean difference +40.9 ppm
 ```
 
 ![maps](maps.png)
@@ -208,15 +208,15 @@ for low, high in ((0, 400), (400, 800), (800, 1300)):
 
 ```text
 correlation 0.957
-kriging 0-400 ppm: 575 blocks, inverse distance higher in 84%, mean difference +49.5 ppm
-kriging 400-800 ppm: 194 blocks, inverse distance higher in 67%, mean difference +20.8 ppm
-kriging 800-1300 ppm:   9 blocks, inverse distance higher in 22%, mean difference -44.0 ppm
+kriging 0-400 ppm: 574 blocks, inverse distance higher in 83%, mean difference +49.1 ppm
+kriging 400-800 ppm: 196 blocks, inverse distance higher in 67%, mean difference +20.7 ppm
+kriging 800-1300 ppm:   9 blocks, inverse distance higher in 22%, mean difference -43.5 ppm
 ```
 
 ![scatter](scatter.png)
 
-The two models rank the blocks alike (correlation 0.957), yet the cloud sits off the 1:1 line. Of the 575
-blocks kriged below 400 ppm, inverse distance puts 84 % higher, by 49.5 ppm on average; of the 9 above 800 ppm,
+The two models rank the blocks alike (correlation 0.957), yet the cloud sits off the 1:1 line. Of the 574
+blocks kriged below 400 ppm, inverse distance puts 83 % higher, by 49.1 ppm on average; of the 9 above 800 ppm,
 it puts 78 % lower. Inverse distance lifts the low-grade blocks whose neighborhoods reach into a high-grade
 cluster.
 
@@ -272,18 +272,18 @@ for row in zip(
 
 ```text
 cutoff model  area above (m²)  mean V  area diff  grade diff
-     0    ok           77,800   284.7      +0.0%       +0.0%
-     0    id           78,000   325.3      +0.3%      +14.3%
-   200    ok           47,200   409.1      +0.0%       +0.0%
-   200    id           55,600   411.9     +17.8%       +0.7%
-   400    ok           20,300   556.4      +0.0%       +0.0%
-   400    id           24,800   552.3     +22.2%       -0.7%
-   600    ok            6,400   718.3      +0.0%       +0.0%
-   600    id            7,000   732.6      +9.4%       +2.0%
+     0    ok           77,900   284.7      +0.0%       +0.0%
+     0    id           78,000   325.3      +0.1%      +14.2%
+   200    ok           47,200   409.4      +0.0%       +0.0%
+   200    id           55,600   411.9     +17.8%       +0.6%
+   400    ok           20,500   554.8      +0.0%       +0.0%
+   400    id           24,800   552.3     +21.0%       -0.4%
+   600    ok            6,300   719.9      +0.0%       +0.0%
+   600    id            7,000   732.7     +11.1%       +1.8%
 ```
 
 The shift carries into selection: at 200 ppm inverse distance reports 17.8 % more area above cutoff than
-kriging, at a 0.7 % higher grade. The next tutorial turns this into tonnes and metal.
+kriging, at a 0.6 % higher grade. The next tutorial turns this into tonnes and metal.
 
 !!! step "Step 7: Cross-validation"
     Leave-one-out cross-validation re-estimates each sample from its neighbors with itself left out. A small mean
@@ -303,11 +303,11 @@ for name, estimator in (("kriging", point_kriging), ("inverse distance", inverse
 
 ```text
                   mean error   RMSE   corr  slope
-         kriging         6.6  153.5  0.836   1.04
-inverse distance        45.9  180.5  0.783   1.09
+         kriging         6.8  153.4  0.836   1.04
+inverse distance        45.9  180.4  0.783   1.09
 ```
 
-Kriging wins on every statistic: mean error 6.6 against 45.9 ppm, RMSE 153.5 against 180.5, and a slope of 1.04
+Kriging wins on every statistic: mean error 6.8 against 45.9 ppm, RMSE 153.4 against 180.4, and a slope of 1.04
 against 1.09. A slope above 1 means the actual grades vary more than the estimates predict: inverse distance is
 conditionally biased. (Cross-validation uses point kriging, since the samples are points.)
 
@@ -333,12 +333,12 @@ for name, estimate in (("kriging", ok), ("inverse distance", idw)):
 
 ```text
 true block mean 279.5 ppm
-         kriging: mean 284.0 ppm (+1.6%), RMSE 90.6 ppm, correlation 0.916
+         kriging: mean 284.4 ppm (+1.7%), RMSE 90.7 ppm, correlation 0.916
 inverse distance: mean 325.3 ppm (+16.4%), RMSE 115.3 ppm, correlation 0.883
 ```
 
-The truth agrees with the samples: kriging overstates the mean by 1.6 %, inverse distance by 16.4 %, and the
-kriged blocks are closer to the true ones (RMSE 90.6 against 115.3 ppm). Most of kriging's 1.6 % comes from the
+The truth agrees with the samples: kriging overstates the mean by 1.7 %, inverse distance by 16.4 %, and the
+kriged blocks are closer to the true ones (RMSE 90.7 against 115.3 ppm). Most of kriging's 1.7 % comes from the
 declustered mean itself: 284.9 ppm is 1.9 % above the true 279.5 ppm, and no check against the samples can see
 that.
 
@@ -350,10 +350,10 @@ Keep the kriging. Every check made from the samples alone pointed the same way:
 
 | Check | Ordinary kriging | Inverse distance |
 |---|---|---|
-| Mean against declustered samples | −0.3 % | +14.2 % |
+| Mean against declustered samples | −0.2 % | +14.2 % |
 | Blocks above the other model | 21 % | 79 % |
 | Swaths | Follow the samples | Above them over most slices |
-| Cross-validation RMSE, slope | 153.5 ppm, 1.04 | 180.5 ppm, 1.09 |
+| Cross-validation RMSE, slope | 153.4 ppm, 1.04 | 180.4 ppm, 1.09 |
 
 </div>
 

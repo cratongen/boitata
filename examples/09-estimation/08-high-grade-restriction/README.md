@@ -83,12 +83,12 @@ for name, s in searches.items():
 ```text
 26% of the samples above 600 ppm, 1448 halo blocks
        search  halo mean error  block RMSE  metal above 300 ppm  cross-validation mean error
-         none        +5.5 ppm    107.1           99.9%                +6.2 ppm
-         drop        -0.4 ppm    107.3           90.0%                -7.6 ppm
-        clamp        +3.3 ppm    107.6           95.4%                -2.8 ppm
-      ellipse        +2.9 ppm    106.3           95.3%                +1.1 ppm
- passes, none        +5.8 ppm    107.5          101.6%                +8.9 ppm
-       passes        +1.7 ppm    108.4           92.8%                -6.6 ppm
+         none        +6.2 ppm    107.2          100.0%                +7.3 ppm
+         drop        -0.0 ppm    107.3           89.9%                -6.3 ppm
+        clamp        +3.8 ppm    107.7           95.5%                -1.5 ppm
+      ellipse        +3.3 ppm    106.4           95.2%                +2.4 ppm
+ passes, none        +6.4 ppm    107.6          101.7%                +9.8 ppm
+       passes        +2.1 ppm    108.6           92.8%                -5.4 ppm
 ```
 
 Unrestricted, the halo blocks are overestimated by 6 ppm on average. Dropping the rich samples beyond 20 m takes a

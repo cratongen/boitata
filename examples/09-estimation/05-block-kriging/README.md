@@ -52,9 +52,9 @@ print(
 </details>
 
 ```text
-block kriging: RMSE 90.9 ppm, mean kriging variance 13951
-point kriging: RMSE 94.0 ppm, mean kriging variance 40803
-actual mean squared error of block kriging 8266
+block kriging: RMSE 91.0 ppm, mean kriging variance 13954
+point kriging: RMSE 94.1 ppm, mean kriging variance 40985
+actual mean squared error of block kriging 8282
 ```
 
 The two estimates are close, and block kriging is a little more accurate against the block averages. The larger
@@ -127,9 +127,9 @@ save(fig, "sizes")
 </details>
 
 ```text
- 5 m blocks: variance of estimates  42258 (model  38925), of true blocks  55716 (model  58927)
-10 m blocks: variance of estimates  40753 (model  37115), of true blocks  50729 (model  50068)
-20 m blocks: variance of estimates  38396 (model  34126), of true blocks  42878 (model  40289)
+ 5 m blocks: variance of estimates  42118 (model  38842), of true blocks  55716 (model  58805)
+10 m blocks: variance of estimates  40624 (model  37028), of true blocks  50729 (model  49981)
+20 m blocks: variance of estimates  38288 (model  34073), of true blocks  42878 (model  40197)
 ```
 
 ![sizes](sizes.png)

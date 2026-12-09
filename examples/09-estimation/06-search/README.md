@@ -87,9 +87,9 @@ save(fig, "shapes")
 
 ```text
           search  RMSE  samples  mean distance  cross-validation RMSE
-          circle  144.6   22.1       30.9 m         153.2
-         ellipse  144.7   23.6       29.2 m         153.5
-ellipse, octants  144.5   20.9       29.3 m         153.7
+          circle  144.7   21.9       31.0 m         153.2
+         ellipse  144.7   23.6       29.2 m         153.4
+ellipse, octants  144.5   20.9       29.3 m         153.6
 ellipse, 6 sectors  144.0   19.5       27.8 m         153.6
 ```
 
@@ -167,7 +167,7 @@ for name, first in rules.items():
            3 of 4 quadrants, pass 1: 88.7% of nodes, mean error   +6 ppm, mean slope 0.99
            3 of 4 quadrants, pass 2: 11.3% of nodes, mean error   +2 ppm, mean slope 0.87
 8 sectors, 3 empty in a row, pass 1: 88.7% of nodes, mean error   +6 ppm, mean slope 0.99
-8 sectors, 3 empty in a row, pass 2: 11.3% of nodes, mean error   +2 ppm, mean slope 0.87
+8 sectors, 3 empty in a row, pass 2: 11.3% of nodes, mean error   +3 ppm, mean slope 0.87
 ```
 
 Both rules send about 11 % of the nodes, those with samples on one side, to the second pass. Their estimates run over
@@ -204,9 +204,9 @@ print(
 
 ```text
 9% of the samples are above 800 ppm
-589 nodes lowered by over 5 ppm; their mean error goes from +12 ppm to -11 ppm
-53 nodes raised by over 5 ppm; their mean error goes from -17 ppm to -9 ppm
-cross-validation mean error +7.2 ppm without the restriction, +1.7 with
+597 nodes lowered by over 5 ppm; their mean error goes from +13 ppm to -10 ppm
+52 nodes raised by over 5 ppm; their mean error goes from -28 ppm to -19 ppm
+cross-validation mean error +7.3 ppm without the restriction, +1.7 with
 ```
 
 <details><summary>Python</summary>

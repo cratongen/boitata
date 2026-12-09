@@ -48,8 +48,8 @@ Variogram  sill 78396.3, 2 structures
   rotation  azimuth 170°, dip 0°, rake 0°
   ratios    semi/major 0.4316, minor/major 1
   structure     sill  major   semi  minor
-  nugget     11558.1
-  spherical   8962.1  10.62  4.585  10.62
+  nugget     10224.3
+  spherical  10295.9  9.803  4.231  9.803
   spherical  57876.1     99  42.73     99
 ```
 
@@ -78,8 +78,8 @@ print(f"true blocks: variance {true_smu.var():.0f}")
 </details>
 
 ```text
-kriged: variance 41415, correlation with truth 0.92
-localized: variance 54973, correlation with truth 0.85
+kriged: variance 41441, correlation with truth 0.92
+localized: variance 55016, correlation with truth 0.85
 true blocks: variance 50084
 ```
 
@@ -130,7 +130,7 @@ save(fig, "localized-mik")
 </details>
 
 ```text
-above 300 ppm: localized 47.6%, kriged 42.3%, true 38.9%
+above 300 ppm: localized 47.5%, kriged 42.3%, true 38.9%
 above 500 ppm: localized 19.9%, kriged 14.0%, true 16.9%
 above 800 ppm: localized 4.4%, kriged 1.6%, true 2.7%
 ```

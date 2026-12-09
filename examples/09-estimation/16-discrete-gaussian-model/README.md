@@ -63,7 +63,7 @@ print(
 </details>
 
 ```text
-r = 0.866; point variance 64054, block 46822, true block 50729
+r = 0.867; point variance 64054, block 46844, true block 50729
 ```
 
 Grade-tonnage curves, model against truth:

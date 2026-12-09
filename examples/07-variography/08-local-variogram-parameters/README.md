@@ -106,8 +106,8 @@ for name, field in (("global frame", None), ("local frames", lva)):
 </details>
 
 ```text
-global frame: ratio 0.22, scale 1.21
-local frames: ratio 0.31, scale 1.07
+global frame: ratio 0.22, scale 1.22
+local frames: ratio 0.27, scale 1.18
 ```
 
 ## Moving-window fits
@@ -131,8 +131,8 @@ print("ratio percentiles (10, 50, 90):", np.percentile(fitted.ratios[:, 0], [10,
 </details>
 
 ```text
-scale percentiles (10, 50, 90): [0.77 0.97 1.32]
-ratio percentiles (10, 50, 90): [0.15 0.33 0.42]
+scale percentiles (10, 50, 90): [0.78 0.98 1.33]
+ratio percentiles (10, 50, 90): [0.15 0.33 0.41]
 ```
 
 <details><summary>Python</summary>

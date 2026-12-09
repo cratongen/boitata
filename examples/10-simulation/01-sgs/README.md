@@ -199,8 +199,8 @@ for path in ["shared", "random"]:
 </details>
 
 ```text
-shared path:  0.11 s for 20 realizations of 78,000 nodes
-random path:  1.47 s for 20 realizations of 78,000 nodes
+shared path:  0.18 s for 20 realizations of 78,000 nodes
+random path:  1.17 s for 20 realizations of 78,000 nodes
 ```
 
 `batch` changes memory and speed and leaves the realizations alone: one at a time gives the same grades as all

@@ -109,7 +109,7 @@ ax.legend(loc="lower right")
 save(fig, "variogram")
 
 # %% [markdown]
-# V is most continuous along N2°, with a range of 115 m. Across it the range drops to about 44 m (a ratio of
+# V is most continuous along N2°, with a range of 115.8 m. Across it the range drops to about 44 m (a ratio of
 # 0.38). The nugget holds 7 % of the sill.
 #
 # ## Kriging
@@ -174,7 +174,7 @@ b.set(title="Swath along northing, 20 m slices", xlabel="Northing (m)", ylabel="
 save(fig, "checks")
 
 # %% [markdown]
-# The slope of 1.04 shows no conditional bias. Cross-validation (RMSE 150 ppm) and the truth (RMSE 136 ppm) give
+# The slope of 1.04 shows no conditional bias. Cross-validation (RMSE 150 ppm) and the truth (RMSE 137 ppm) give
 # errors of the same size. The estimate follows the swath of the truth and flattens its peaks. Its mean matches the
 # declustered samples and sits 1 % above the truth, a bias that no check against the samples can detect.
 # [Storing containers in parquet](../../01-getting-started/04-parquet/README.md) saves a grid like this one to a file.

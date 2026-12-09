@@ -64,8 +64,8 @@ for vein in veins:
 
 ```text
 vein          P99  metal (%)  5 % metal  metal (%)     CV 1.5  metal (%)
-V1          100.7       9.10      202.4       5.00       63.0      14.94
-V2          215.8       3.09      190.8       5.00       59.6      27.72
+V1          100.7       9.10      202.3       5.00       63.2      14.89
+V2          215.8       3.09      190.8       5.00       59.4      27.80
 V3          521.0       0.00      466.1       5.00       36.3      64.85
 V4           52.7       8.25      109.1       5.00       39.2      13.82
 ```
@@ -165,8 +165,8 @@ print(
 </details>
 
 ```text
-AU_GPT: 3744 blocks, mean 10.64 g/t
-AU_CAPPED: 3744 blocks, mean 9.63 g/t
+AU_GPT: 3744 blocks, mean 10.61 g/t
+AU_CAPPED: 3744 blocks, mean 9.61 g/t
 composites: 10.96 and 9.96 g/t
 ```
 

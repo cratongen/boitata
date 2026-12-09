@@ -145,8 +145,8 @@ for side in (40, 80):
 </details>
 
 ```text
-40 m windows: 924, MEE median 23.6%, 25.1% at or below 15 %
-80 m windows: 168, MEE median 11.9%, 69.0% at or below 15 %
+40 m windows: 924, MEE median 23.6%, 25.0% at or below 15 %
+80 m windows: 168, MEE median 11.9%, 67.3% at or below 15 %
 ```
 
 !!! step "Step 3: The learning curve"
@@ -227,10 +227,10 @@ for s, p50 in zip(grid["spacing"], grid["P50"], strict=True):
 virtual grid  5.0 m: median MEE 7.4%
 virtual grid  7.5 m: median MEE 10.8%
 virtual grid 10.0 m: median MEE 14.1%
-virtual grid 12.5 m: median MEE 18.4%
+virtual grid 12.5 m: median MEE 18.3%
 virtual grid 15.0 m: median MEE 21.8%
-virtual grid 20.0 m: median MEE 27.6%
-virtual grid 25.0 m: median MEE 35.1%
+virtual grid 20.0 m: median MEE 27.5%
+virtual grid 25.0 m: median MEE 35.2%
 ```
 
 ![learning_curve](learning_curve.png)
@@ -260,7 +260,7 @@ for side, (summary, _, true_window) in windows.items():
 </details>
 
 ```text
-40 m windows: truth within the MEE in 90.9%
+40 m windows: truth within the MEE in 91.0%
 80 m windows: truth within the MEE in 83.3%
 ```
 

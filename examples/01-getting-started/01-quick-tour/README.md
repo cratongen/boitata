@@ -141,18 +141,18 @@ save(fig, "variogram")
 </details>
 
 ```text
-Variogram  sill 74228.6, 2 structures
-  rotation  azimuth 1.802°, dip 0°, rake 0°
-  ratios    semi/major 0.3798, minor/major 1
+Variogram  sill 74264, 2 structures
+  rotation  azimuth 1.887°, dip 0°, rake 0°
+  ratios    semi/major 0.378, minor/major 1
   structure     sill  major   semi  minor
-  nugget      5178.5
-  spherical  17712.6  12.74  4.837  12.74
-  spherical  51337.4    115  43.67    115
+  nugget      5331.4
+  spherical  17703.9  12.91   4.88  12.91
+  spherical  51228.8  115.8  43.79  115.8
 ```
 
 ![variogram](variogram.png)
 
-V is most continuous along N2°, with a range of 115 m. Across it the range drops to about 44 m (a ratio of
+V is most continuous along N2°, with a range of 115.8 m. Across it the range drops to about 44 m (a ratio of
 0.38). The nugget holds 7 % of the sill.
 
 ## Kriging
@@ -193,7 +193,7 @@ BlockModel  regular, 3,120 blocks
   origin  3, 3, 0
   bounds  x 3 to 263, y 3 to 303, z 0 to 1
   column    type     unit  nulls     min   mean     max
-  estimate  float64            0  -6.256  280.7   991.5
+  estimate  float64            0  -6.237  280.9   991.1
   truth     float64            0       0  278.3  1542.9
 ```
 
@@ -240,13 +240,13 @@ save(fig, "checks")
 
 ```text
 cross-validation: RMSE 150 ppm, correlation 0.83, slope 1.04
-against the truth: RMSE 136 ppm, correlation 0.84
+against the truth: RMSE 137 ppm, correlation 0.84
 mean: estimate 281, declustered samples 285, truth 278 ppm
 ```
 
 ![checks](checks.png)
 
-The slope of 1.04 shows no conditional bias. Cross-validation (RMSE 150 ppm) and the truth (RMSE 136 ppm) give
+The slope of 1.04 shows no conditional bias. Cross-validation (RMSE 150 ppm) and the truth (RMSE 137 ppm) give
 errors of the same size. The estimate follows the swath of the truth and flattens its peaks. Its mean matches the
 declustered samples and sits 1 % above the truth, a bias that no check against the samples can detect.
 [Storing containers in parquet](../../01-getting-started/04-parquet/README.md) saves a grid like this one to a file.

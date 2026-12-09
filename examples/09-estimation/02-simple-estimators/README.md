@@ -123,7 +123,7 @@ save(fig, "grade_tonnage")
 ```text
 cutoff 300 ppm
               truth: tonnage +0%, grade +0%
-   nearest neighbor: tonnage +4%, grade -4%
+   nearest neighbor: tonnage +4%, grade -3%
    inverse distance: tonnage +30%, grade -11%
      moving average: tonnage +57%, grade -12%
    ordinary kriging: tonnage +7%, grade -10%

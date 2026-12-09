@@ -202,12 +202,12 @@ save(fig, "virtual_grids")
 
 ```text
 spacing  median MEE 40 m  share ≤ 15 %: 40 m   80 m
-      5           7.3%              89.2%  100.0%
-    7.5          10.9%              71.5%  100.0%
-     10          14.1%              53.7%  99.0%
-   12.5          18.0%              35.7%  95.2%
-     15          22.9%              20.7%  80.0%
-     20          28.9%               5.3%  45.2%
+      5           7.3%              89.3%  100.0%
+    7.5          11.0%              71.2%  100.0%
+     10          14.1%              53.9%  99.6%
+   12.5          17.9%              35.8%  95.2%
+     15          22.8%              20.8%  80.2%
+     20          28.7%               5.4%  45.0%
 ```
 
 ![virtual_grids](virtual_grids.png)
@@ -246,8 +246,8 @@ save(fig, "required_spacing")
 </details>
 
 ```text
-40 m windows: P90 MEE at 5 m 15.4%; required spacing for the median window 10.6 m, for 90 % of windows nan m
-80 m windows: P90 MEE at 5 m 5.8%; required spacing for the median window 19.2 m, for 90 % of windows 13.5 m
+40 m windows: P90 MEE at 5 m 15.3%; required spacing for the median window 10.6 m, for 90 % of windows nan m
+80 m windows: P90 MEE at 5 m 5.7%; required spacing for the median window 19.2 m, for 90 % of windows 13.5 m
 ```
 
 ![required_spacing](required_spacing.png)
@@ -298,10 +298,10 @@ for name in plans:
 </details>
 
 ```text
-40 m windows covered: 85.2%
-80 m windows covered: 83.7%
-holes between nodes, 5 m: 89.0% of quarterly windows; per truth 86.0% to 92.3%, standard deviation 2.2%
-holes between nodes, 10 m: 54.6% of quarterly windows; per truth 50.6% to 57.4%, standard deviation 2.0%
+40 m windows covered: 85.1%
+80 m windows covered: 83.5%
+holes between nodes, 5 m: 89.1% of quarterly windows; per truth 86.0% to 92.3%, standard deviation 2.1%
+holes between nodes, 10 m: 54.5% of quarterly windows; per truth 50.6% to 57.4%, standard deviation 1.9%
 ```
 
 The MEE covers the truth in 85.2 % of the quarterly windows and 83.7 % of the yearly ones, short of 90 %.

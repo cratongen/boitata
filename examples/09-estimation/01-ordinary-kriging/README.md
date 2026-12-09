@@ -35,13 +35,13 @@ print(model)
 </details>
 
 ```text
-Variogram  sill 77760.1, 2 structures
-  rotation  azimuth 0.4915°, dip 0°, rake 0°
-  ratios    semi/major 0.343, minor/major 1
+Variogram  sill 77855.8, 2 structures
+  rotation  azimuth 0.604°, dip 0°, rake 0°
+  ratios    semi/major 0.3378, minor/major 1
   structure     sill  major   semi  minor
-  nugget      4206.7
-  spherical  22196.4  13.99  4.798  13.99
-  spherical    51357    115  39.45    115
+  nugget        4800
+  spherical  22080.4  14.59  4.928  14.59
+  spherical  50975.3  117.7  39.75  117.7
 ```
 
 The search takes up to 24 samples within 100 m. `predict` accepts a `BlockModel`, a `PointSet` or an array of
@@ -66,9 +66,9 @@ BlockModel  regular, 3,120 blocks
   size    5 × 5 × 1
   origin  0.5, 0.5, 0
   bounds  x 0.5 to 260.5, y 0.5 to 300.5, z 0 to 1
-  column    type     unit  nulls      min     mean     max
-  estimate  float64            0  -0.6781    283.4  1382.6
-  variance  float64            0        0  39087.6   66723
+  column    type     unit  nulls      min     mean      max
+  estimate  float64            0  -0.7015    283.9   1376.5
+  variance  float64            0        0  39251.3  66806.6
 ```
 
 Compare with the true values at the grid nodes, and re-estimate every sample with itself left out:
@@ -90,9 +90,9 @@ print(
 </details>
 
 ```text
-grid: mean estimate 283.4, true 279.6
-variance of estimates 43126 vs true 65444
-cross-validation: ME 6.7  RMSE 153.2  r 0.84  slope 1.04  error²/variance 0.72
+grid: mean estimate 283.9, true 279.6
+variance of estimates 42950 vs true 65444
+cross-validation: ME 6.8  RMSE 153.2  r 0.84  slope 1.04  error²/variance 0.71
 ```
 
 The kriging standard deviation depends only on the data layout and the model: low near samples, high in gaps.

@@ -63,7 +63,7 @@ for cap, above, metal, mean, cv in zip(*(caps[c] for c in caps.column_names), st
     cap  above (%)  metal (%)   mean    CV
    26.7      10.00       41.3   7.27  1.16
    45.9       4.99       30.7   8.60  1.39
-   75.6       2.50       22.2   9.64  1.63
+   75.6       2.50       22.3   9.64  1.63
   155.5       0.96       12.2  10.89  2.05
   250.4       0.49        6.3  11.61  2.39
   521.0       0.02        1.3  12.24  2.85
@@ -127,7 +127,7 @@ for name, c, n, cut, mean, capped, cv, cv_capped in zip(*(report[k] for k in col
 ```text
 vein     cap     n  cut   mean  capped    CV  capped  metal (%)
 V1     100.7  4966   54  10.96    9.96  2.95    1.69        9.1
-V2     215.8  1561   11  13.79   13.37  2.45    2.30        3.1
+V2     215.8  1561   11  13.79   13.36  2.45    2.30        3.1
 V3     521.0   115    0  17.32   17.32  4.17    4.17        0.0
 V4      52.7   107    3   9.12    8.36  2.08    1.58        8.2
 all           6749   68  12.40   11.69  3.10    2.70        5.7

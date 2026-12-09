@@ -126,10 +126,10 @@ print(joint)
 
 
 # %% [markdown]
-# The joint fit puts the major axis at N0°, five degrees off the map's pick, with the same one-third ratio. Its long
-# range stops at 115 m, the largest lag, where free ranges are capped unless `ranges` bounds them. Spread over all eight
-# directions, it fits the major and minor axes worse than the fits made along them: the dashed curves fall below the
-# short lags on both.
+# The joint fit puts the major axis at N1°, six degrees off the map's pick, with the same one-third ratio. Its long
+# range is 117.7 m, just past the largest lag of 115 m. A free range may run to 1.5 times that lag unless `ranges`
+# bounds it. Spread over all eight directions, it fits the major and minor axes worse than the fits made along
+# them: the dashed curves fall below the short lags on both.
 # %%
 fig, ax = plt.subplots(figsize=(6, 3.4), layout="constrained")
 origin = np.zeros((h.size, 3))

@@ -190,8 +190,7 @@ def check_realizations(
             rows += [{"variable": name, "realization": i + 1} | describe(x) for i, x in enumerate(r)]
             data_quantiles.append(_quantiles(v[ok], w[ok], p))
             quantiles.append(np.quantile(r, p, axis=1).T)
-            tails = (min(v[ok].min(), r.min()), max(v[ok].max(), r.max()))
-            ns = NormalScore(tails=tails).fit(v[ok], weights=w[ok])
+            ns = NormalScore().fit(v[ok], weights=w[ok])
             scores = ns.transform(r.ravel()).reshape(r.shape)
             score_quantiles.append(np.quantile(scores, p, axis=1).T)
             fields.append(

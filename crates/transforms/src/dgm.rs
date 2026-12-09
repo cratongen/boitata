@@ -5,11 +5,11 @@
 //! `Y_v ~ N(0,1)` and a single change-of-support coefficient `r ∈ (0, 1]` that
 //! shrinks the variance to block support.
 //!
-//! `r` is solved from the block-averaged Gaussian covariance `b`:
+//! `r` is solved from the bigaussian block variance:
 //!
 //! ```text
-//! b   = (1/|v|²) ∫∫ ρ_Y(x − x′) dx dx′      (average correlation of Y over v)
-//! Var(Z_v) = Σ_{n≥1} ψₙ² r^{2n}  =  Σ_{n≥1} ψₙ² bⁿ   →   solve for r
+//! Var(Z_v) = (1/|v|²) ∫∫ Σ_{n≥1} ψₙ² ρ_Y(x − x′)ⁿ dx dx′
+//! Σ_{n≥1} ψₙ² r^{2n}  =  Var(Z_v)   →   solve for r
 //! ```
 //!
 //! where `ρ_Y` is the correlogram of the normal-score variogram (unit sill).
@@ -93,6 +93,9 @@ pub fn coefficient_from_variance(anam: &HermiteAnamorphosis, target: f64) -> f64
     if point_var <= 0.0 {
         return 1.0;
     }
+    if target <= 0.0 {
+        return 0.0;
+    }
     // f(r) = Σ ψₙ² r^{2n} is increasing in r; find r with f(r) = target.
     let f = |r: f64| -> f64 {
         (1..psi.len())
@@ -131,8 +134,38 @@ pub fn change_of_support(
             "block size must be positive on every axis".into(),
         ));
     }
-    let b = block_average_correlation(vg_y, center, size, disc);
-    let r = coefficient_from_correlation(anam, b);
+    let pts = disc.points(center, size);
+    let r = if pts.len() == 1 {
+        1.0
+    } else {
+        let sill = vg_y.total_sill();
+        let target = if sill > 0.0 {
+            let psi_sq: Vec<f64> = anam.coefficients[1..].iter().map(|&p| p * p).collect();
+            let cov_z = |rho: f64| -> f64 {
+                let mut sum = 0.0;
+                let mut pow = rho;
+                for &p2 in &psi_sq {
+                    sum += p2 * pow;
+                    pow *= rho;
+                }
+                sum
+            };
+            let m = pts.len();
+            let mut total = 0.0;
+            for i in 0..m {
+                let rho_ii = (vg_y.block_cov_points(&pts[i], &pts[i]) / sill).clamp(-1.0, 1.0);
+                total += cov_z(rho_ii);
+                for j in (i + 1)..m {
+                    let rho = (vg_y.block_cov_points(&pts[i], &pts[j]) / sill).clamp(-1.0, 1.0);
+                    total += 2.0 * cov_z(rho);
+                }
+            }
+            (total / (m * m) as f64).max(0.0)
+        } else {
+            0.0
+        };
+        coefficient_from_variance(anam, target)
+    };
     Ok((r, anam.block(r)))
 }
 
@@ -242,5 +275,40 @@ mod tests {
         let b = block_average_correlation(&vg, (0.0, 0.0, 0.0), (l, 0.0, 0.0), &disc);
         let gamma_bar = c * (l / (2.0 * a) - l.powi(3) / (20.0 * a.powi(3)));
         assert!((b - (c - gamma_bar) / (c0 + c)).abs() < 1e-4, "b {b}");
+    }
+
+    #[test]
+    fn skewed_block_variance_matches_bigaussian_pair_average_and_exceeds_sqrt_b() {
+        let anam = sample_anam();
+        let vg = Variogram::single(Model::Spherical, 1.0, 100.0);
+        let size = (80.0, 80.0, 80.0);
+        let disc = BlockDiscretization::default();
+        let b = block_average_correlation(&vg, (0.0, 0.0, 0.0), size, &disc);
+        let (r, block) = change_of_support(&anam, &vg, (0.0, 0.0, 0.0), size, &disc).unwrap();
+
+        let pts = disc.points((0.0, 0.0, 0.0), size);
+        let sill = vg.total_sill();
+        let expected_var: f64 = pts
+            .iter()
+            .flat_map(|p| pts.iter().map(move |q| (p, q)))
+            .map(|(p, q)| {
+                let rho = vg.block_cov_points(p, q) / sill;
+                (1..anam.coefficients.len())
+                    .map(|n| anam.coefficients[n].powi(2) * rho.powi(n as i32))
+                    .sum::<f64>()
+            })
+            .sum::<f64>()
+            / (pts.len() * pts.len()) as f64;
+
+        assert!(
+            r > b.sqrt() + 1e-3,
+            "expected r ({r}) > sqrt(b) ({}) on skewed anamorphosis",
+            b.sqrt()
+        );
+        assert!(
+            (block.variance() - expected_var).abs() < 1e-9 * expected_var,
+            "block var {} vs expected {expected_var}",
+            block.variance()
+        );
     }
 }

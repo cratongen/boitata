@@ -7,13 +7,11 @@
 //! are justified.
 //!
 //! Algorithm (Barnett, Manchuk & Deutsch, 2014):
-//! 0. optionally normal-score each variable,
-//! 1. center and sphere (whiten) the data via the covariance eigendecomposition,
-//! 2. repeatedly find the most non-Gaussian 1-D projection and Gaussianize it
-//!    (normal-score along that direction),
-//! 3. store the direction + 1-D map at each step so the transform is invertible,
-//! 4. with declustering weights, weighted normal-score each factor (a last step
-//!    along each axis), so the factors are standard normal under the weights.
+//! 0. optionally normal-score each variable (weighted when declustering weights are given),
+//! 1. center and sphere (whiten) the data via the (weighted) covariance eigendecomposition,
+//! 2. repeatedly find the most non-Gaussian 1-D projection (under the weights) and
+//!    Gaussianize it (weighted normal-score along that direction),
+//! 3. store the direction + 1-D map at each step so the transform is invertible.
 //!
 //! Non-Gaussianity is scored by the FastICA negentropy proxy
 //! `J ≈ m₃²/12 + (m₄−3)²/48`. Candidate directions are drawn from a deterministic
@@ -21,7 +19,7 @@
 
 use crate::error::Result;
 use crate::normal::probit;
-use crate::normal_score::{NormalScoreTable, transform as normal_score_table};
+use crate::normal_score::{NormalScoreTable, normalized_weights, transform as normal_score_table};
 use crate::pca::check_rows;
 use nalgebra::{DMatrix, DVector};
 use serde::{Deserialize, Serialize};
@@ -76,22 +74,28 @@ impl Default for PpmtParams {
 
 impl Ppmt {
     /// Fit a PPMT to `data` (`n` rows of `dim` columns); `weights` (e.g.
-    /// declustering) apply to the final normal score of each factor.
+    /// declustering) apply to the marginal transform, sphering and projection pursuit.
     pub fn fit(data: &[Vec<f64>], weights: Option<&[f64]>, params: &PpmtParams) -> Result<Self> {
         let (n, dim) = (data.len(), check_rows(data, weights)?);
+        let w = normalized_weights(weights, n)?;
         let mut x = DMatrix::from_row_iterator(n, dim, data.iter().flat_map(|r| r.iter().copied()));
         let mut marginals = Vec::new();
         if params.marginal {
             for k in 0..dim {
                 let column: Vec<f64> = x.column(k).iter().copied().collect();
-                let ns = normal_score_table(&column, None)?;
+                let ns = normal_score_table(&column, weights)?;
                 x.set_column(k, &DVector::from_vec(ns.scores));
                 marginals.push(ns.table);
             }
         }
-        let mean: DVector<f64> = x.row_mean().transpose();
+        let mut mean = DVector::<f64>::zeros(dim);
+        for i in 0..n {
+            for k in 0..dim {
+                mean[k] += w[i] * x[(i, k)];
+            }
+        }
 
-        // Covariance (population) of centered data.
+        // Weighted population covariance of centered data.
         let centered = {
             let mut c = x.clone();
             for mut row in c.row_iter_mut() {
@@ -99,7 +103,20 @@ impl Ppmt {
             }
             c
         };
-        let cov = (&centered.transpose() * &centered) / n as f64;
+        let mut cov = DMatrix::<f64>::zeros(dim, dim);
+        for i in 0..n {
+            let wi = w[i];
+            for a in 0..dim {
+                let ca = centered[(i, a)] * wi;
+                for b in a..dim {
+                    let val = ca * centered[(i, b)];
+                    cov[(a, b)] += val;
+                    if a != b {
+                        cov[(b, a)] += val;
+                    }
+                }
+            }
+        }
 
         let eig = nalgebra::SymmetricEigen::new(cov);
         let mut inv_sqrt = DVector::zeros(dim);
@@ -126,16 +143,16 @@ impl Ppmt {
             for _ in 0..params.candidates.max(1) {
                 let dir = rng.unit_vector(dim);
                 let proj = project(&z, &dir);
-                let j = negentropy(&proj);
+                let j = negentropy(&proj, &w);
                 if j > best_score {
                     best_score = j;
                     best_dir = dir;
                 }
             }
             let proj = project(&z, &best_dir);
-            let (sorted_vals, sorted_scores, scores) = normal_score(&proj);
+            let ns = normal_score_table(&proj, weights)?;
             // z ← z + dir·(g − p)
-            for (i, (&p, &g)) in proj.iter().zip(&scores).enumerate() {
+            for (i, (&p, &g)) in proj.iter().zip(&ns.scores).enumerate() {
                 let delta = g - p;
                 for k in 0..dim {
                     z[(i, k)] += best_dir[k] * delta;
@@ -143,23 +160,9 @@ impl Ppmt {
             }
             steps.push(Step {
                 direction: best_dir,
-                values: sorted_vals,
-                scores: sorted_scores,
+                values: ns.table.values,
+                scores: ns.table.scores,
             });
-        }
-        if weights.is_some() {
-            for k in 0..dim {
-                let column: Vec<f64> = z.column(k).iter().copied().collect();
-                let ns = normal_score_table(&column, weights)?;
-                z.set_column(k, &DVector::from_vec(ns.scores));
-                let mut direction = vec![0.0; dim];
-                direction[k] = 1.0;
-                steps.push(Step {
-                    direction,
-                    values: ns.table.values,
-                    scores: ns.table.scores,
-                });
-            }
         }
 
         Ok(Self {
@@ -248,34 +251,26 @@ fn rows(m: &DMatrix<f64>) -> Vec<Vec<f64>> {
         .collect()
 }
 
-/// FastICA negentropy proxy for a mean-0, var-1 sample.
-fn negentropy(u: &[f64]) -> f64 {
-    let n = u.len() as f64;
-    let mean = u.iter().sum::<f64>() / n;
-    let var = u.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / n;
+/// FastICA negentropy proxy under normalized weights `w`.
+fn negentropy(u: &[f64], w: &[f64]) -> f64 {
+    let mean: f64 = u.iter().zip(w).map(|(&x, &wi)| wi * x).sum();
+    let var: f64 = u
+        .iter()
+        .zip(w)
+        .map(|(&x, &wi)| wi * (x - mean).powi(2))
+        .sum();
     let sd = var.sqrt().max(1e-12);
-    let m3 = u.iter().map(|x| ((x - mean) / sd).powi(3)).sum::<f64>() / n;
-    let m4 = u.iter().map(|x| ((x - mean) / sd).powi(4)).sum::<f64>() / n;
+    let m3: f64 = u
+        .iter()
+        .zip(w)
+        .map(|(&x, &wi)| wi * ((x - mean) / sd).powi(3))
+        .sum();
+    let m4: f64 = u
+        .iter()
+        .zip(w)
+        .map(|(&x, &wi)| wi * ((x - mean) / sd).powi(4))
+        .sum();
     m3 * m3 / 12.0 + (m4 - 3.0).powi(2) / 48.0
-}
-
-/// Normal-score a projection; returns (sorted values, sorted scores, scores in
-/// input order).
-fn normal_score(vals: &[f64]) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
-    let n = vals.len();
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&a, &b| vals[a].partial_cmp(&vals[b]).unwrap());
-    let mut scores = vec![0.0; n];
-    let mut sorted_vals = Vec::with_capacity(n);
-    let mut sorted_scores = Vec::with_capacity(n);
-    for (rank, &idx) in order.iter().enumerate() {
-        let p = (rank as f64 + 0.5) / n as f64;
-        let z = probit(p);
-        scores[idx] = z;
-        sorted_vals.push(vals[idx]);
-        sorted_scores.push(z);
-    }
-    (sorted_vals, sorted_scores, scores)
 }
 
 /// Monotone linear interpolation of `ys` over knots `xs` (both sorted ascending),
@@ -447,5 +442,56 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn weighted_ppmt_decorrelates_under_declustering_weights() {
+        // Two subpopulations with opposite correlations: 400 densely sampled points with
+        // positive correlation (weight 0.05) and 200 sparsely sampled points with strong
+        // negative correlation (weight 1.0), so the declustered correlation is strongly
+        // negative while the unweighted correlation is positive.
+        let mut rng = Lcg::new(11);
+        let (mut data, mut w) = (Vec::new(), Vec::new());
+        for _ in 0..400 {
+            let a = probit(rng.next_uniform());
+            let b = probit(rng.next_uniform());
+            data.push(vec![a, 0.9 * a + 0.436 * b]);
+            w.push(0.05);
+        }
+        for _ in 0..200 {
+            let a = probit(rng.next_uniform());
+            let b = probit(rng.next_uniform());
+            data.push(vec![a, -0.9 * a + 0.436 * b]);
+            w.push(1.0);
+        }
+        let params = PpmtParams {
+            iterations: 10,
+            ..PpmtParams::default()
+        };
+        let ppmt = Ppmt::fit(&data, Some(&w), &params).unwrap();
+        let g = ppmt.forward(&data);
+        let ws: f64 = w.iter().sum();
+        let m0 = g.iter().zip(&w).map(|(r, wi)| wi * r[0]).sum::<f64>() / ws;
+        let m1 = g.iter().zip(&w).map(|(r, wi)| wi * r[1]).sum::<f64>() / ws;
+        let cov = g
+            .iter()
+            .zip(&w)
+            .map(|(r, wi)| wi * (r[0] - m0) * (r[1] - m1))
+            .sum::<f64>()
+            / ws;
+        assert!(cov.abs() < 0.1, "residual weighted covariance {cov}");
+        let back = ppmt.back(&g);
+        for (orig, rec) in data.iter().zip(&back) {
+            for (x, y) in orig.iter().zip(rec) {
+                assert!((x - y).abs() < 1e-6, "round trip {x} {y}");
+            }
+        }
+        // Uniform weights must match unweighted fit.
+        let ones = vec![1.0; data.len()];
+        let g_none = Ppmt::fit(&data, None, &params).unwrap().forward(&data);
+        let g_ones = Ppmt::fit(&data, Some(&ones), &params)
+            .unwrap()
+            .forward(&data);
+        assert_eq!(g_none, g_ones);
     }
 }

@@ -230,10 +230,16 @@ impl NormalScoreTable {
         }
         let (n, (lo, hi)) = (self.values.len(), self.tails);
         if n > 1 && value < self.values[0] {
+            if lo >= self.values[0] {
+                return self.scores[0];
+            }
             let fraction = ((value - lo) / (self.values[0] - lo)).clamp(0.0, 1.0);
             return probit(fraction * phi(self.scores[0]));
         }
         if n > 1 && value > self.values[n - 1] {
+            if hi <= self.values[n - 1] {
+                return self.scores[n - 1];
+            }
             let edge = phi(self.scores[n - 1]);
             let fraction =
                 ((value - self.values[n - 1]) / (hi - self.values[n - 1])).clamp(0.0, 1.0);

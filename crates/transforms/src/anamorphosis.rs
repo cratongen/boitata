@@ -192,30 +192,53 @@ pub(crate) fn eval_deriv(psi: &[f64], y: f64) -> f64 {
     acc
 }
 
-/// Widest interval around `y = 0` on which `φ` is monotone increasing,
-/// scanning `[-4, 4]`. Anamorphosis inversion is only authorized here.
+/// Widest interval in `[-4, 4]` on which `φ` is strictly increasing (`φ' > 0`).
+/// Anamorphosis inversion is only authorized here.
 fn monotone_interval(psi: &[f64]) -> (f64, f64) {
     const LIMIT: f64 = 4.0;
     const STEP: f64 = 0.01;
-    let mut y_min = -LIMIT;
-    let mut y_max = LIMIT;
-    let mut y = 0.0;
-    while y > -LIMIT {
-        if eval_deriv(psi, y) <= 0.0 {
-            y_min = y;
-            break;
+    const STEPS: usize = 800;
+    let grid = |k: usize| -LIMIT + k as f64 * STEP;
+    let bisect_root = |mut lo: f64, mut hi: f64, pos_on_right: bool| -> f64 {
+        for _ in 0..50 {
+            let mid = 0.5 * (lo + hi);
+            if (eval_deriv(psi, mid) > 0.0) == pos_on_right {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
         }
-        y -= STEP;
-    }
-    y = 0.0;
-    while y < LIMIT {
-        if eval_deriv(psi, y) <= 0.0 {
-            y_max = y;
-            break;
+        if pos_on_right { hi } else { lo }
+    };
+
+    let mut best: Option<(f64, f64)> = None;
+    let mut k = 0;
+    while k <= STEPS {
+        if eval_deriv(psi, grid(k)) <= 0.0 {
+            k += 1;
+            continue;
         }
-        y += STEP;
+        let start = k;
+        while k < STEPS && eval_deriv(psi, grid(k + 1)) > 0.0 {
+            k += 1;
+        }
+        let end = k;
+        let a = if start == 0 {
+            -LIMIT
+        } else {
+            bisect_root(grid(start - 1), grid(start), true)
+        };
+        let b = if end == STEPS {
+            LIMIT
+        } else {
+            bisect_root(grid(end), grid(end + 1), false)
+        };
+        if best.is_none_or(|(ba, bb)| b - a > bb - ba) {
+            best = Some((a, b));
+        }
+        k += 1;
     }
-    (y_min, y_max)
+    best.unwrap_or((0.0, 0.0))
 }
 
 #[cfg(test)]
@@ -302,6 +325,31 @@ mod tests {
             [f64::NAN, 1.0, 1.0, 1.0, 1.0],
         ] {
             assert!(HermiteAnamorphosis::fit(&vals, Some(&w), 10).is_err());
+        }
+    }
+
+    #[test]
+    fn zero_inflated_monotone_interval_does_not_collapse_or_step_past_extrema() {
+        // 65% zeros + 35% positive grades: φ'(0) can be <= 0 in the flat zero region.
+        let mut vals = vec![0.0; 260];
+        vals.extend((1..=140).map(|i| (i as f64 / 35.0).exp()));
+        let anam = HermiteAnamorphosis::fit(&vals, None, 30).unwrap();
+        assert!(
+            anam.y_max - anam.y_min > 1.0,
+            "collapsed interval ({}, {})",
+            anam.y_min,
+            anam.y_max
+        );
+        assert!(anam.z_max > anam.z_min + 1.0);
+        // Endpoints must not step past extrema: derivative stays > 0 at both bounds and across.
+        assert!(eval_deriv(&anam.coefficients, anam.y_min) > 0.0);
+        assert!(eval_deriv(&anam.coefficients, anam.y_max) > 0.0);
+        let mut prev = anam.back(anam.y_min);
+        for k in 1..=200 {
+            let y = anam.y_min + (anam.y_max - anam.y_min) * k as f64 / 200.0;
+            let cur = anam.back(y);
+            assert!(cur > prev, "non-monotone at y={y}: {cur} <= {prev}");
+            prev = cur;
         }
     }
 }

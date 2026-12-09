@@ -601,14 +601,26 @@ def test_composite_rejects_overlapping_intervals():
         holes.composite(None, ["G"])
 
 
-@pytest.mark.parametrize("tolerance", [-1.0, float("nan"), float("inf")])
-def test_mesh_intervals_rejects_a_bad_tolerance(tolerance):
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"tolerance": -1.0}, "tolerance"),
+        ({"tolerance": float("nan")}, "tolerance"),
+        ({"tolerance": float("inf")}, "tolerance"),
+        ({"step": 1e-300}, "step"),
+        ({"step": 0.0}, "step"),
+        ({"step": -1.0}, "step"),
+        ({"step": np.nan}, "step"),
+        ({"step": np.inf}, "step"),
+    ],
+)
+def test_mesh_intervals_rejects_bad_tolerance_and_step(kwargs, match):
     survey = dict(
         VERTICAL_SURVEY, HOLE_ID=["A", "A"], DEPTH=[0.0, 100.0], AZIMUTH=[0.0, 0.0], DIP=[90.0, 90.0]
     )
     mesh = bt.Mesh([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], [[0, 2, 1], [0, 1, 3], [1, 2, 3], [0, 3, 2]])
-    with pytest.raises(bt.InvalidInput):
-        bt.Drillholes(VERTICAL_COLLAR, survey).mesh_intervals(mesh, tolerance=tolerance)
+    with pytest.raises(bt.InvalidInput, match=match):
+        bt.Drillholes(VERTICAL_COLLAR, survey).mesh_intervals(mesh, **kwargs)
 
 
 def test_mesh_intervals_at_zero_tolerance_ends():
@@ -674,14 +686,6 @@ def test_nan_collar_and_conflicting_stations_raise_invalid_input():
             pa.table({**c, "X": pa.array(np.array([np.nan]))}),
             {"HOLE_ID": ["A"], "DEPTH": [0.0], "AZIMUTH": [0.0], "DIP": [90.0]},
         )
-
-
-@pytest.mark.parametrize("step", [1e-300, 0.0, -1.0, np.nan, np.inf])
-def test_mesh_intervals_bad_step_raises_invalid_input(step):
-    c = {"HOLE_ID": ["A"], "X": [5.0], "Y": [5.0], "Z": [15.0]}
-    s = {"HOLE_ID": ["A", "A"], "DEPTH": [0.0, 25.0], "AZIMUTH": [0.0, 0.0], "DIP": [90.0, 90.0]}
-    with pytest.raises(bt.InvalidInput, match="step"):
-        bt.Drillholes(c, s).mesh_intervals(box, step=step)
 
 
 def test_composite_length_below_depth_resolution_raises_invalid_input():

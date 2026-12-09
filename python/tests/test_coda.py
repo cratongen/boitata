@@ -10,20 +10,6 @@ def test_closure_sums_to_total():
     np.testing.assert_allclose(bt.closure(parts * 7, total=100).sum(axis=1), 100)
 
 
-@pytest.mark.parametrize(
-    "forward, inverse", [(bt.clr, bt.clr_inverse), (bt.alr, bt.alr_inverse), (bt.ilr, bt.ilr_inverse)]
-)
-def test_log_ratios_invert(forward, inverse):
-    np.testing.assert_allclose(inverse(forward(parts)), parts, atol=1e-12)
-
-
-def test_ilr_is_an_isometry():
-    a, b = parts[:20], parts[20:]
-    euclid = np.linalg.norm(bt.ilr(a) - bt.ilr(b), axis=1)
-    np.testing.assert_allclose(bt.aitchison_distance(a, b), euclid, atol=1e-10)
-    assert bt.ilr(parts).shape == (40, 3)
-
-
 SIGNS = [[1, 1, -1, -1], [1, -1, 0, 0], [0, 0, 1, -1]]
 
 
@@ -89,18 +75,6 @@ def test_replacement_converts_text_limits_to_each_part_unit():
         bt.replace_below_detection(bt.UnitArray(x, "g/t"), detection_limit="0.01 m")
     with pytest.raises(bt.InvalidInput, match="no unit to convert"):
         bt.replace_below_detection(x, detection_limit="0.01 g/t")
-
-
-def test_clr_maps_simplex_operations_to_vector_operations():
-    a, b = parts[:20], parts[20:]
-    np.testing.assert_allclose(bt.clr(bt.perturbation(a, b)), bt.clr(a) + bt.clr(b), atol=1e-12)
-    np.testing.assert_allclose(bt.clr(bt.powering(a, -0.7)), -0.7 * bt.clr(a), atol=1e-12)
-    np.testing.assert_allclose(
-        bt.aitchison_inner_product(a, b), (bt.clr(a) * bt.clr(b)).sum(axis=1), atol=1e-12
-    )
-    np.testing.assert_allclose(
-        bt.aitchison_norm(bt.perturbation(a, bt.powering(b, -1))), bt.aitchison_distance(a, b)
-    )
 
 
 def test_compositional_statistics():

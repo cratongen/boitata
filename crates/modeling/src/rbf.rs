@@ -588,14 +588,6 @@ impl Rbf {
         let world = self.jacobian.transpose() * g;
         [world.x, world.y, world.z]
     }
-
-    pub fn sample_count(&self) -> usize {
-        self.centers.len()
-    }
-
-    pub fn derivative_count(&self) -> usize {
-        self.derivative_centers.len()
-    }
 }
 
 /// Centroid and half-extent of every constrained location. A degenerate set
@@ -811,14 +803,10 @@ mod tests {
     }
 
     #[test]
-    fn rejects_too_few_samples_for_the_drift() {
+    fn rejects_too_few_samples_and_mismatched_lengths() {
         let pts = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
         let values = vec![1.0, 2.0];
         assert!(Rbf::fit(&pts, &values, &RbfSpec::default()).is_err());
-    }
-
-    #[test]
-    fn rejects_mismatched_input_lengths() {
         assert!(Rbf::fit(&cube(), &[1.0], &RbfSpec::default()).is_err());
     }
 
@@ -1273,7 +1261,5 @@ mod tests {
                 rbf.value(p)
             );
         }
-        assert_eq!(rbf.sample_count(), pts.len());
-        assert_eq!(rbf.derivative_count(), 2);
     }
 }

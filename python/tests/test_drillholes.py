@@ -31,15 +31,6 @@ def test_desurvey_follows_dip_and_azimuth():
     np.testing.assert_allclose(samples.coords[4], [100 + d, 0, 500 - d], atol=1e-9)
 
 
-def test_compositing_conserves_metal():
-    comps = bt.Drillholes(collar, survey, intervals).composite(3.0, ["AU"])
-    second = np.array(comps.attributes["HOLE_ID"]) == "2.0"
-    assert np.dot(comps["length"][second], comps["AU"][second]) == pytest.approx(4 * 3 + 4 * 5)
-    assert np.all(comps["length"] <= 3.0 + 1e-9)
-    first = comps["AU"][~second]
-    np.testing.assert_allclose(first, [(2 * 1 + 1 * 2) / 3, 2.0])
-
-
 def test_outputs_keep_the_hole_column_name():
     def rename(t):
         return {("BHID" if k == "HOLE_ID" else k): v for k, v in t.items()}

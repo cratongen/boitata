@@ -30,8 +30,8 @@ pub use hull::convex_hull;
 pub use outline::{Hull, Plane, outline};
 pub use select::{PolygonSelector, ring_is_closed};
 pub use shell::{
-    BlockSubset, Orientation, ShellBlock, ShellFilter, ShellLimits, ShellMesh, Slab,
-    estimate_shell_faces, extract_shell, infer_orientation,
+    BlockSubset, Orientation, ShellBlock, ShellFilter, ShellLimits, ShellMesh, Slab, extract_shell,
+    infer_orientation,
 };
 pub use solid::{Aabb, BlockDomainRule, BlockSolid, MAX_BLOCK_SAMPLES, SolidTester, block_samples};
 pub use subblock::{Domain, Region, proportions, subblock};

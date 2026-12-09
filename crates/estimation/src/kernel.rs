@@ -219,6 +219,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert!((e.weights.iter().sum::<f64>() - 1.0).abs() < 1e-10);
+            assert!(e.variance >= 0.0);
         }
     }
 

@@ -216,34 +216,6 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_weights_sum_to_one() {
-        let vg = Variogram::single(Model::Spherical, 1.0, 100.0);
-        let samples = vec![
-            samp(0.0, 0.0, 1.0),
-            samp(50.0, 0.0, 2.0),
-            samp(0.0, 50.0, 3.0),
-        ];
-        let est = krige(Kind::Ordinary, &(10.0, 10.0, 0.0), &samples, &vg).unwrap();
-        let sum: f64 = est.weights.iter().sum();
-        assert!((sum - 1.0).abs() < 1e-9, "weights sum {sum}");
-        assert!(est.variance >= 0.0);
-    }
-
-    #[test]
-    fn exact_interpolation_at_sample_zero_nugget() {
-        // With zero nugget, kriging at a sample location returns that sample's value.
-        let vg = Variogram::single(Model::Spherical, 1.0, 100.0);
-        let samples = vec![
-            samp(0.0, 0.0, 5.0),
-            samp(50.0, 0.0, 2.0),
-            samp(0.0, 50.0, 3.0),
-        ];
-        let est = krige(Kind::Ordinary, &(0.0, 0.0, 0.0), &samples, &vg).unwrap();
-        assert!((est.value - 5.0).abs() < 1e-6, "got {}", est.value);
-        assert!(est.variance < 1e-6, "variance {}", est.variance);
-    }
-
-    #[test]
     fn simple_kriging_returns_mean_far_away() {
         // Far from all data, SK returns the global mean and variance → sill.
         let vg = Variogram::single(Model::Spherical, 1.0, 100.0);

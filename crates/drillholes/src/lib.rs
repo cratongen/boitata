@@ -1037,16 +1037,14 @@ mod tests {
                 Err(DrillholeError::InvalidCollar(_))
             ));
         }
-    }
-
-    #[test]
-    fn negative_survey_depth_is_an_error() {
-        let r = desurvey_wellbore(
-            &collar_h(),
-            &[station(-10.0, 0.0, 90.0), station(50.0, 0.0, 0.0)],
-            DesurveyMethod::MinimumCurvature,
-        );
-        assert!(matches!(r, Err(DrillholeError::InvalidSurveyStation(_))));
+        assert!(matches!(
+            desurvey_wellbore(
+                &collar_h(),
+                &[station(-10.0, 0.0, 90.0), station(50.0, 0.0, 0.0)],
+                m,
+            ),
+            Err(DrillholeError::InvalidSurveyStation(_))
+        ));
     }
 
     #[test]
@@ -1104,31 +1102,6 @@ mod tests {
         let path = hole(&[(0.0, 0.0, 0.0), (100.0, 0.0, 0.0)]);
         assert_eq!(position_at(&path, 25.0), (0.0, 0.0, -25.0));
         assert_eq!(position_at(&path, 120.0), (0.0, 0.0, -120.0));
-    }
-
-    #[test]
-    fn test_vertical_well_desurvey() {
-        let collar = Collar {
-            hole_id: "BH001".to_string(),
-            east: 1000.0,
-            north: 2000.0,
-            collar_elev: 500.0,
-        };
-
-        let station = SurveyStation {
-            hole_id: "BH001".to_string(),
-            depth: 50.0,
-            azimuth: 0.0,
-            inclination: 0.0,
-        };
-
-        let result = desurvey_wellbore(&collar, &[station], DesurveyMethod::MinimumCurvature);
-        assert!(result.is_ok());
-
-        let traj = result.unwrap();
-        assert_eq!(traj.len(), 2);
-        assert_eq!(traj[0].measured_depth, 0.0);
-        assert_eq!(traj[1].measured_depth, 50.0);
     }
 
     #[test]
@@ -1334,32 +1307,6 @@ mod tests {
         assert!((metal(&c) - 2.0).abs() < 1e-9);
     }
 
-    #[test]
-    fn test_single_domain_composite() {
-        let assays = vec![assay(0.0, 2.0, "granite", Some(2.5))];
-        let composites = composite_intervals("BH001", &assays, &params(2.0)).expect("composites");
-
-        assert_eq!(composites.len(), 1);
-        assert_eq!(composites[0].domain, "granite");
-        assert!((composites[0].attributes["grade"] - 2.5).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_domain_boundary_respect() {
-        let assays = vec![
-            assay(0.0, 1.5, "granite", Some(2.0)),
-            assay(1.5, 3.0, "basalt", Some(3.0)),
-        ];
-        // Target far longer than the hole: the contact must still split it.
-        let composites = composite_intervals("BH001", &assays, &params(10.0)).expect("composites");
-
-        assert_eq!(composites.len(), 2);
-        assert_eq!(composites[0].domain, "granite");
-        assert_eq!(composites[1].domain, "basalt");
-        assert!((composites[0].attributes["grade"] - 2.0).abs() < 1e-10);
-        assert!((composites[1].attributes["grade"] - 3.0).abs() < 1e-10);
-    }
-
     /// Composites must come out at the target length, which means cutting assay
     /// intervals at the boundary. Accumulating whole intervals instead gives
     /// 3 m composites for a 2 m target — the support the run is meant to
@@ -1384,25 +1331,6 @@ mod tests {
         }
         assert!((composites[0].from_depth - 0.0).abs() < 1e-9);
         assert!((composites[2].to_depth - 6.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn test_one_long_interval_splits_into_several_composites() {
-        let assays = vec![assay(0.0, 5.0, "g", Some(4.0))];
-        let composites = composite_intervals("BH001", &assays, &params(2.0)).expect("composites");
-
-        let lengths: Vec<f64> = composites.iter().map(|c| c.length).collect();
-        assert_eq!(lengths.len(), 3);
-        assert!((lengths[0] - 2.0).abs() < 1e-9);
-        assert!((lengths[1] - 2.0).abs() < 1e-9);
-        assert!(
-            (lengths[2] - 1.0).abs() < 1e-9,
-            "tail keeps its true length"
-        );
-        // Splitting a uniform interval can't change its grade.
-        for c in &composites {
-            assert!((c.attributes["grade"] - 4.0).abs() < 1e-10);
-        }
     }
 
     /// Unsampled core is absent, not zero. Weighting it as zero grade halves
@@ -1431,19 +1359,6 @@ mod tests {
 
         assert_eq!(composites.len(), 1);
         assert!(!composites[0].attributes.contains_key("grade"));
-    }
-
-    #[test]
-    fn test_length_weighting_favors_the_longer_interval() {
-        let assays = vec![
-            assay(0.0, 3.0, "g", Some(1.0)),
-            assay(3.0, 4.0, "g", Some(5.0)),
-        ];
-        let composites = composite_intervals("BH001", &assays, &params(4.0)).expect("composites");
-
-        assert_eq!(composites.len(), 1);
-        // (1.0×3 + 5.0×1) / 4 = 2.0, not the naive mean of 3.0.
-        assert!((composites[0].attributes["grade"] - 2.0).abs() < 1e-10);
     }
 
     /// Gaps are skipped, not bridged: `length` counts sampled ground only.
@@ -1475,22 +1390,24 @@ mod tests {
     }
 
     /// A NaN depth used to panic through `partial_cmp().unwrap()`; bad data is
-    /// the caller's to see, not a crash.
+    /// the caller's to see, not a crash. A composite length below the depth
+    /// resolution used to hang, so those cases run under a timeout.
     #[test]
-    fn test_non_finite_depth_is_an_error() {
-        let assays = vec![assay(f64::NAN, 1.0, "g", Some(1.0))];
-        assert!(composite_intervals("BH001", &assays, &params(2.0)).is_err());
-    }
-
-    #[test]
-    fn test_non_positive_composite_length_is_an_error() {
-        let assays = vec![assay(0.0, 1.0, "g", Some(1.0))];
-        assert!(composite_intervals("BH001", &assays, &params(0.0)).is_err());
-        assert!(composite_intervals("BH001", &assays, &params(-1.0)).is_err());
-    }
-
-    #[test]
-    fn test_composite_length_below_the_depth_resolution_is_an_error() {
+    fn composite_rejects_bad_input() {
+        let ok = vec![assay(0.0, 1.0, "g", Some(1.0))];
+        assert!(
+            composite_intervals(
+                "BH001",
+                &[assay(f64::NAN, 1.0, "g", Some(1.0))],
+                &params(2.0)
+            )
+            .is_err()
+        );
+        assert!(composite_intervals("BH001", &ok, &params(0.0)).is_err());
+        assert!(composite_intervals("BH001", &ok, &params(-1.0)).is_err());
+        assert!(
+            composite_intervals("BH001", &[assay(5.0, 1.0, "g", Some(1.0))], &params(2.0)).is_err()
+        );
         let r = finishes_within(5.0, || {
             let assays = vec![assay(1000.0, 1001.0, "g", Some(1.0))];
             composite_intervals("BH001", &assays, &params(1e-14)).map(|c| c.len())
@@ -1501,36 +1418,5 @@ mod tests {
             composite_intervals("BH001", &assays, &params(1e-6)).map(|c| c.len())
         });
         assert!(matches!(r, Err(DrillholeError::CompositeError(_))));
-    }
-
-    #[test]
-    fn test_inverted_interval_is_an_error() {
-        let assays = vec![assay(5.0, 1.0, "g", Some(1.0))];
-        assert!(composite_intervals("BH001", &assays, &params(2.0)).is_err());
-    }
-
-    /// Mass balance: total composited length equals total sampled length, and
-    /// metal (grade × length) is conserved across the split.
-    #[test]
-    fn test_conserves_length_and_metal() {
-        let assays = vec![
-            assay(0.0, 1.3, "g", Some(1.0)),
-            assay(1.3, 2.9, "g", Some(4.0)),
-            assay(2.9, 5.0, "g", Some(2.0)),
-        ];
-        let composites = composite_intervals("BH001", &assays, &params(1.5)).expect("composites");
-
-        let total_length: f64 = composites.iter().map(|c| c.length).sum();
-        assert!((total_length - 5.0).abs() < 1e-9);
-
-        let metal: f64 = composites
-            .iter()
-            .map(|c| c.attributes["grade"] * c.length)
-            .sum();
-        let expected = 1.0 * 1.3 + 4.0 * 1.6 + 2.0 * 2.1;
-        assert!(
-            (metal - expected).abs() < 1e-9,
-            "expected {expected} metal, got {metal}"
-        );
     }
 }

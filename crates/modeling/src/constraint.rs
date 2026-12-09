@@ -160,20 +160,6 @@ impl ConstraintSet {
         self.push_derivative(at, lineation.direction()?, 0.0)
     }
 
-    pub fn sample_count(&self) -> usize {
-        self.values
-            .iter()
-            .filter(|v| v.kind == ValueKind::Sample)
-            .count()
-    }
-
-    pub fn boundary_count(&self) -> usize {
-        self.values
-            .iter()
-            .filter(|v| v.kind == ValueKind::Boundary)
-            .count()
-    }
-
     pub fn derivative_count(&self) -> usize {
         self.derivatives.len()
     }
@@ -267,18 +253,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn counts_separate_samples_from_boundary_picks() {
-        let mut set = ConstraintSet::new();
-        set.push_sample([0.0, 0.0, 0.0], 1.0);
-        set.push_sample([10.0, 0.0, 0.0], -1.0);
-        set.push_boundary([5.0, 0.0, 0.0], 0.0);
-        assert_eq!(set.sample_count(), 2);
-        assert_eq!(set.boundary_count(), 1);
-        assert_eq!(set.derivative_count(), 0);
-        assert_eq!(set.values.len(), 3);
-    }
-
-    #[test]
     fn a_boundary_pick_is_pinned_to_the_isovalue() {
         let mut set = ConstraintSet::new();
         set.push_boundary([1.0, 2.0, 3.0], 0.75);
@@ -362,10 +336,6 @@ mod tests {
         // One boundary pick is enough to make the level meaningful.
         set.push_boundary([0.0, 0.0, 0.0], 0.0);
         assert!(set.validate().is_ok());
-    }
-
-    #[test]
-    fn an_empty_system_is_rejected() {
         assert!(ConstraintSet::new().validate().is_err());
     }
 
@@ -397,17 +367,5 @@ mod tests {
         set.push_plane([0.0; 3], plane, PlaneEncoding::Normal, 1.0)
             .unwrap();
         assert_eq!(set.coincident_derivatives(0.1), 1);
-    }
-
-    #[test]
-    fn from_samples_marks_every_row_as_a_sample() {
-        let samples = vec![
-            Sample::new((0.0, 0.0, 0.0), 1.0),
-            Sample::new((1.0, 0.0, 0.0), -1.0),
-        ];
-        let set = ConstraintSet::from_samples(&samples);
-        assert_eq!(set.sample_count(), 2);
-        assert_eq!(set.boundary_count(), 0);
-        assert!(set.validate().is_ok());
     }
 }

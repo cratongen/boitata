@@ -188,7 +188,7 @@ pub fn experimental<'a>(
         n_bins,
         direction,
         false,
-        |i, j, _| both_ways(values[i], values[j]),
+        |i, j, side| oriented(values[i], values[j], side),
     );
     Ok(collect(bins, &sums, &counts, estimator, scale))
 }
@@ -220,14 +220,15 @@ pub fn dissemination(madogram: &Experimental, variogram: &Experimental) -> Resul
         .collect())
 }
 
-/// As [`experimental`] over scattered points, with each pair's separation
-/// read in the local frame of its tail: `rotations[i]` takes world
+/// As [`experimental`] over scattered points. `rotations[i]` takes world
 /// coordinates to the (major, semi-major, minor) axes at location `i`, as
-/// [`boitata_core::rotation_matrix`] does. `direction` is then relative to the
-/// local axes: azimuth 0 is the major axis, azimuth 90 the semi-major, dip
-/// 90 the minor, so a cone follows a folded or rotating continuity.
-/// Distances are unchanged; with every rotation that of `(a, 0, 0)` the
-/// result is the global variogram at azimuth `a` plus `direction.azimuth`.
+/// [`boitata_core::rotation_matrix`] does. A pair is counted once when the
+/// separation falls in the cone in either endpoint's frame. `direction` is
+/// relative to that frame: azimuth 0 is the major axis, azimuth 90 the
+/// semi-major, dip 90 the minor, so a cone follows a folded or rotating
+/// continuity. Distances are unchanged; with every rotation that of
+/// `(a, 0, 0)` the result is the global variogram at azimuth `a` plus
+/// `direction.azimuth`.
 pub fn experimental_local(
     locations: &[(f64, f64, f64)],
     rotations: &[Matrix3<f64>],
@@ -256,7 +257,7 @@ pub fn experimental_local(
         n_bins,
         dir.as_ref(),
         false,
-        |i, j, _| both_ways(values[i], values[j]),
+        |i, j, side| oriented(values[i], values[j], side),
     );
     Ok(collect(bins, &sums, &counts, estimator, scale))
 }
@@ -498,11 +499,16 @@ pub fn downhole(
                     continue;
                 }
                 let h = (b.0 - a.0, b.1 - a.1, b.2 - a.2);
-                if dir.is_some() && classify(h, dist, bins, n_bins, dir.as_ref(), false).is_none() {
-                    continue;
-                }
+                let side = if let Some(dir) = dir.as_ref() {
+                    match classify(h, dist, bins, n_bins, Some(dir), false) {
+                        None => continue,
+                        Some((_, side)) => side,
+                    }
+                } else {
+                    0.0
+                };
                 let idx = (k - 1).min(n_bins - 1);
-                add(&mut sums[idx], &both_ways(values[i], values[j]));
+                add(&mut sums[idx], &oriented(values[i], values[j], side));
                 counts[idx] += 1;
                 distances[idx] += dist;
             }
@@ -613,6 +619,40 @@ fn classify(
     ))
 }
 
+/// Bin of one pair in either endpoint frame, counted once. `side > 0` means
+/// location `j` is the head. A tie keeps the lower index, so equal frames
+/// match a sweep that uses only that frame.
+#[allow(clippy::too_many_arguments)]
+fn local_bin(
+    frames: &[Matrix3<f64>],
+    i: usize,
+    j: usize,
+    world: (f64, f64, f64),
+    dist: f64,
+    bins: &LagBins,
+    n_bins: usize,
+    dir: Option<&Cone>,
+) -> Option<(usize, f64)> {
+    let rot = |k: usize, d: (f64, f64, f64)| {
+        let v = frames[k] * Vector3::new(d.0, d.1, d.2);
+        (v.x, v.y, v.z)
+    };
+    let dij = rot(i, world);
+    let dji = rot(j, (-world.0, -world.1, -world.2));
+    let ci = classify(dij, dist, bins, n_bins, dir, false);
+    let cj = classify(dji, dist, bins, n_bins, dir, false);
+    let cosine = |d: (f64, f64, f64)| match dir {
+        Some((_, u, _)) if dist > 0.0 => (d.0 * u.0 + d.1 * u.1 + d.2 * u.2).abs() / dist,
+        _ => 0.0,
+    };
+    match (ci, cj) {
+        (Some(_), Some(b)) if cosine(dji) > cosine(dij) => Some((b.0, -b.1)),
+        (Some(a), _) => Some(a),
+        (None, Some(b)) => Some((b.0, -b.1)),
+        (None, None) => None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn point_sweep<F>(
     tails: &[(f64, f64, f64)],
@@ -652,18 +692,23 @@ where
                 let pi = tails[i];
                 let (others, first) = heads.map_or((tails, i + 1), |h| (h, 0));
                 for (j, pj) in others.iter().enumerate().skip(first) {
-                    let mut d = (pj.0 - pi.0, pj.1 - pi.1, pj.2 - pi.2);
-                    if let Some(f) = frames {
-                        let v = f[i] * Vector3::new(d.0, d.1, d.2);
-                        d = (v.x, v.y, v.z);
-                    }
-                    let dist = (d.0 * d.0 + d.1 * d.1 + d.2 * d.2).sqrt();
+                    let world = (pj.0 - pi.0, pj.1 - pi.1, pj.2 - pi.2);
+                    let dist = (world.0 * world.0 + world.1 * world.1 + world.2 * world.2).sqrt();
                     if near && dist <= 0.5 * bins.lag_width {
                         add(&mut sums[n_bins], &terms(i, j, 0.0));
                         counts[n_bins] += 1;
                     }
-                    if let Some((idx, side)) = classify(d, dist, bins, n_bins, dir, heads.is_some())
-                    {
+                    let class = if let (Some(f), None) = (frames, heads) {
+                        local_bin(f, i, j, world, dist, bins, n_bins, dir)
+                    } else {
+                        let mut d = world;
+                        if let Some(f) = frames {
+                            let v = f[i] * Vector3::new(d.0, d.1, d.2);
+                            d = (v.x, v.y, v.z);
+                        }
+                        classify(d, dist, bins, n_bins, dir, heads.is_some())
+                    };
+                    if let Some((idx, side)) = class {
                         add(&mut sums[idx], &terms(i, j, side));
                         counts[idx] += 1;
                     }
@@ -852,6 +897,19 @@ pub(crate) fn both_ways(a: f64, b: f64) -> Moments {
     m
 }
 
+/// `a` is `values[i]` and `b` is `values[j]`. `side > 0` means `j` is the head
+/// and `i` the tail; `side < 0` is the opposite. `side == 0` pools both orders
+/// so an omnidirectional estimate does not depend on row order.
+pub(crate) fn oriented(a: f64, b: f64, side: f64) -> Moments {
+    if side > 0.0 {
+        moments(b, a)
+    } else if side < 0.0 {
+        moments(a, b)
+    } else {
+        both_ways(a, b)
+    }
+}
+
 pub(crate) fn add(sums: &mut Moments, terms: &Moments) {
     for (s, t) in sums.iter_mut().zip(terms) {
         *s += t;
@@ -966,6 +1024,42 @@ mod tests {
         }
     }
 
+    /// The pair lies in a 5° major-axis cone only in the east frame. Both row
+    /// orders must count it once. Matheron γ of values 0 and 1 is 0.5.
+    #[test]
+    fn local_variogram_does_not_depend_on_row_order() {
+        let east = boitata_core::rotation_matrix(90.0, 0.0, 0.0);
+        let north = boitata_core::rotation_matrix(0.0, 0.0, 0.0);
+        let bins = LagBins {
+            max_lag: 20.0,
+            lag_width: 20.0,
+        };
+        let dir = Direction {
+            azimuth: 0.0,
+            dip: 0.0,
+            tolerance: 5.0,
+            bandwidth: None,
+        };
+        let run = |locs: &[(f64, f64, f64)], rotations: &[nalgebra::Matrix3<f64>]| {
+            experimental_local(
+                locs,
+                rotations,
+                &[0.0, 1.0],
+                &bins,
+                Estimator::Matheron,
+                Some(&dir),
+                false,
+            )
+            .unwrap()
+        };
+        let east_then_north = run(&[(0.0, 0.0, 0.0), (10.0, 0.0, 0.0)], &[east, north]);
+        let north_then_east = run(&[(10.0, 0.0, 0.0), (0.0, 0.0, 0.0)], &[north, east]);
+        assert_eq!(east_then_north.counts, vec![1]);
+        assert_eq!(north_then_east.counts, vec![1]);
+        assert!((east_then_north.gammas[0] - 0.5).abs() < 1e-12);
+        assert!((north_then_east.gammas[0] - 0.5).abs() < 1e-12);
+    }
+
     #[test]
     fn matheron_linear_trend() {
         // Points on a line with linear values; short lags → small γ, longer → larger.
@@ -995,6 +1089,36 @@ mod tests {
         let e = experimental(&locs, &vals, &bins, Estimator::CressieHawkins, None, false).unwrap();
         assert!(!e.gammas.is_empty());
         assert!(e.gammas.iter().all(|g| g.is_finite() && *g >= 0.0));
+    }
+
+    /// Z(x) = x on five unit-spaced points. Oriented heads and tails at lag 1
+    /// are the same centered series, so ρ(1) = 1. Pooling them gives 2/3.
+    #[test]
+    fn directional_correlogram_on_a_drift_is_one() {
+        let locs: Vec<(f64, f64, f64)> = (0..5).map(|i| (i as f64, 0.0, 0.0)).collect();
+        let vals: Vec<f64> = (0..5).map(|i| i as f64).collect();
+        let bins = LagBins {
+            max_lag: 1.5,
+            lag_width: 1.0,
+        };
+        let dir = Direction {
+            azimuth: 90.0,
+            dip: 0.0,
+            tolerance: 5.0,
+            bandwidth: None,
+        };
+        let e = experimental(
+            &locs,
+            &vals,
+            &bins,
+            Estimator::Correlogram,
+            Some(&dir),
+            false,
+        )
+        .unwrap();
+        assert_eq!(e.counts, vec![4]);
+        let rho = e.covariances.unwrap();
+        assert!((rho[0] - 1.0).abs() < 1e-12, "{rho:?}");
     }
 
     #[test]

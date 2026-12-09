@@ -20,7 +20,7 @@
 //! 4. the truncation rule classifies each grid node.
 
 use crate::error::{Result, SimError};
-use crate::gibbs::{GibbsParams, GibbsSystem};
+use crate::gibbs::{GibbsParams, GibbsSystem, draw_on_intervals};
 use crate::sgs::{self, SgsParams, Space};
 use crate::turning_bands::{FieldMachine, TurningBandsParams};
 use estimation::lva::LocalAnisotropy;
@@ -686,6 +686,17 @@ impl LatentFields {
             return Ok(vec![]);
         }
         self.same_grid(grid)?;
+        let multi = data_facies
+            .iter()
+            .any(|&f| rule.regions.iter().filter(|r| r.facies == f).count() > 1);
+        if multi {
+            let boxes: Vec<Vec<Vec<(f64, f64)>>> = data_facies
+                .iter()
+                .map(|&f| facies_boxes(rule, f, self.n_fields))
+                .collect();
+            let values = self.values_in_regions(&boxes, grid, params)?;
+            return Ok(values.iter().map(|y| rule.classify(y)).collect());
+        }
         let intervals: Vec<Vec<(f64, f64)>> = data_facies
             .iter()
             .map(|&f| rule.facies_intervals(f, self.n_fields))
@@ -763,7 +774,53 @@ impl LatentFields {
                 self.systems[model].sample(&bounds, &g)
             })
             .collect();
-        let draws = draws?;
+        let mut draws = draws?;
+        // A facies interval is (lo, hi]. Gibbs clamps onto [lo, hi], so a draw
+        // can sit on lo and classify as the previous facies.
+        for (k, draw) in draws.iter_mut().enumerate() {
+            for (y, row) in draw.iter_mut().zip(intervals) {
+                *y = open_interval(*y, row[k]);
+            }
+        }
+        let mut rng = StdRng::seed_from_u64(params.seed);
+        let mut values = vec![Vec::with_capacity(self.which.len()); grid.len()];
+        for (k, &model) in self.which.iter().enumerate() {
+            let field = self.machines[model].realize(&draws[k], grid, &mut rng)?;
+            for (v, y) in values.iter_mut().zip(field) {
+                v.push(y);
+            }
+        }
+        Ok(values)
+    }
+
+    /// As [`Self::values`], when a facies is a union of regions rather than one box.
+    /// Each field's full conditional is truncated to the slice of that union
+    /// given the other fields at the same datum.
+    fn values_in_regions(
+        &self,
+        boxes: &[Vec<Vec<(f64, f64)>>],
+        grid: &[(f64, f64, f64)],
+        params: &PgsParams,
+    ) -> Result<Vec<Vec<f64>>> {
+        let draws = gibbs_in_regions(&self.systems, &self.which, boxes, &params.gibbs);
+        if let Some(local) = &self.local {
+            let mut values = vec![Vec::with_capacity(self.which.len()); grid.len()];
+            for (k, &model) in self.which.iter().enumerate() {
+                let field = latent_field(
+                    &local.locs,
+                    &draws[k],
+                    grid,
+                    &local.variograms[model],
+                    &local.search,
+                    &local.anisotropy,
+                    boitata_core::rng::realization_seed(params.seed, 2 * k as u64 + 1),
+                )?;
+                for (v, y) in values.iter_mut().zip(field) {
+                    v.push(y);
+                }
+            }
+            return Ok(values);
+        }
         let mut rng = StdRng::seed_from_u64(params.seed);
         let mut values = vec![Vec::with_capacity(self.which.len()); grid.len()];
         for (k, &model) in self.which.iter().enumerate() {
@@ -813,6 +870,95 @@ fn values_local(
         }
     }
     Ok(values)
+}
+
+/// Regions of `facies`, each padded to `fields` axes. An unknown facies is
+/// unconstrained.
+fn facies_boxes(rule: &TruncationRule, facies: usize, fields: usize) -> Vec<Vec<(f64, f64)>> {
+    let regions: Vec<Vec<(f64, f64)>> = rule
+        .regions
+        .iter()
+        .filter(|r| r.facies == facies)
+        .map(|r| (0..fields).map(|k| r.bound(k)).collect())
+        .collect();
+    if regions.is_empty() {
+        vec![vec![ANY; fields]]
+    } else {
+        regions
+    }
+}
+
+/// Intervals of `field` in the union of `regions`. With `y`, only the pieces
+/// whose other axes contain the current value at `site`. Overlap is one piece:
+/// the truncated density is that of the union, not the sum of the overlaps.
+fn union_slices(
+    regions: &[Vec<(f64, f64)>],
+    field: usize,
+    y: Option<&[Vec<f64>]>,
+    site: usize,
+) -> Vec<(f64, f64)> {
+    let mut raw = Vec::new();
+    for region in regions {
+        let fits = y.is_none_or(|y| {
+            region
+                .iter()
+                .enumerate()
+                .all(|(j, &(lo, hi))| j == field || (y[j][site] > lo && y[j][site] <= hi))
+        });
+        if fits && region[field].1 > region[field].0 {
+            raw.push(region[field]);
+        }
+    }
+    if raw.len() < 2 {
+        return raw;
+    }
+    raw.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let mut w = 0;
+    for r in 1..raw.len() {
+        if raw[r].0 <= raw[w].1 {
+            raw[w].1 = raw[w].1.max(raw[r].1);
+        } else {
+            w += 1;
+            raw[w] = raw[r];
+        }
+    }
+    raw.truncate(w + 1);
+    raw
+}
+
+/// Gibbs sample of each field, truncated to the union `boxes[datum]`.
+fn gibbs_in_regions(
+    systems: &[GibbsSystem],
+    which: &[usize],
+    boxes: &[Vec<Vec<(f64, f64)>>],
+    params: &GibbsParams,
+) -> Vec<Vec<f64>> {
+    let n = boxes.len();
+    let n_fields = which.len();
+    let mut rng = StdRng::seed_from_u64(params.seed);
+    let mut y = vec![vec![0.0; n]; n_fields];
+    for i in 0..n {
+        for k in 0..n_fields {
+            let allowed = union_slices(&boxes[i], k, None, i);
+            y[k][i] = draw_on_intervals(&mut rng, 0.0, 1.0, &allowed);
+        }
+    }
+    let sweeps = params.burn_in + params.iterations.max(1);
+    for _ in 0..sweeps {
+        for k in 0..n_fields {
+            for i in 0..n {
+                let mut allowed = union_slices(&boxes[i], k, Some(&y), i);
+                if allowed.is_empty() {
+                    allowed = union_slices(&boxes[i], k, None, i);
+                }
+                let Some((mean, sd)) = systems[which[k]].conditional(&y[k], i) else {
+                    continue;
+                };
+                y[k][i] = draw_on_intervals(&mut rng, mean, sd, &allowed);
+            }
+        }
+    }
+    y
 }
 
 fn open_interval(y: f64, (lo, hi): (f64, f64)) -> f64 {
@@ -1268,6 +1414,48 @@ mod tests {
         assert_eq!(rule.classify(&[-1.0, 5.0]), 0);
         assert_eq!(rule.classify(&[1.0, -1.0]), 1);
         assert_eq!(rule.classify(&[1.0, 1.0]), 2);
+    }
+
+    #[test]
+    fn a_facies_of_two_tails_is_not_filled_by_the_gap() {
+        // Facies 0 is Y ≤ -1 or Y > 1. The bounding box is the whole line and
+        // would draw the middle facies.
+        let rule = TruncationRule {
+            regions: vec![
+                Region {
+                    bounds: vec![(f64::NEG_INFINITY, -1.0)],
+                    facies: 0,
+                },
+                Region {
+                    bounds: vec![(-1.0, 1.0)],
+                    facies: 1,
+                },
+                Region {
+                    bounds: vec![(1.0, f64::INFINITY)],
+                    facies: 0,
+                },
+            ],
+        };
+        let loc = [(0.0, 0.0, 0.0)];
+        let vg = Variogram::single(Model::Spherical, 1.0, 10.0);
+        for seed in 0..8 {
+            let params = PgsParams {
+                bands: TurningBandsParams {
+                    n_bands: 8,
+                    seed,
+                    ..Default::default()
+                },
+                gibbs: GibbsParams {
+                    iterations: 20,
+                    burn_in: 5,
+                    seed,
+                },
+                seed,
+            };
+            let facies =
+                plurigaussian(&loc, &[0], &loc, std::slice::from_ref(&vg), &rule, &params).unwrap();
+            assert_eq!(facies, vec![0], "seed {seed}");
+        }
     }
 
     fn stretched() -> (Variogram, impl Fn(&[(f64, f64, f64)]) -> LocalAnisotropy) {

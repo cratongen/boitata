@@ -177,7 +177,7 @@ pub fn anisotropy(rotation: (f64, f64, f64), ratios: (f64, f64)) -> PyResult<Opt
 }
 
 /// One nested structure: `sill` is the partial sill, `range` the range along
-/// the major axis.
+/// the major axis. A power model's `exponent` must lie in `(0, 2)`.
 #[derive(Serialize, Deserialize)]
 #[serde(try_from = "CoreStructure")]
 #[pyclass(module = "boitata", name = "Structure", frozen, from_py_object)]
@@ -417,7 +417,7 @@ impl Variogram {
     /// The structures share the anisotropy; their ranges are major-axis
     /// ranges. Nugget, sills and ranges are free, fixed or bounded as in
     /// `Variogram.fit`, and so is each angle and range ratio. Free ranges stay
-    /// within the largest lag; bound them, e.g. ``ranges=[None, (50, 300)]``,
+    /// within 1.5 times the largest lag; bound them, e.g. ``ranges=[None, (50, 300)]``,
     /// to go further. The search is deterministic.
     ///
     /// Parameters
@@ -766,11 +766,12 @@ fn locations(coords: &Bound<PyAny>, method: Option<&str>) -> PyResult<Locations>
 ///     in the search. None takes "grid" for such a BlockModel without
 ///     ``holes`` or ``other_coords``, else "pairs".
 /// anisotropy : LocalAnisotropy, optional
-///     Local frames: each pair's separation is read in the frame of the
-///     nearest location to its tail, and ``azimuth`` and ``dip`` are relative
-///     to it (azimuth 0 the local major axis, 90 the semi-major, dip 90 the
-///     minor), so the cone follows a folded or rotating continuity. Pairs
-///     come from "pairs"; not with ``other`` or ``holes``.
+///     Local frames, one per sample from the nearest anisotropy location.
+///     A pair counts once when its separation lies in the direction cone in
+///     either sample's frame. ``azimuth`` and ``dip`` are relative to that
+///     frame (azimuth 0 the local major axis, 90 the semi-major, dip 90 the
+///     minor). Equal frames reproduce the global variogram. Pairs come from
+///     "pairs"; not with ``other`` or ``holes``.
 ///
 /// Returns
 /// -------

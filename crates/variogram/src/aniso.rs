@@ -13,7 +13,11 @@ pub use boitata_core::rotation_matrix;
 /// - `dip`: inclination of the major axis (−90°…+90°, positive plunging down)
 /// - `rake`: rotation about the major axis (0–360°)
 ///
-/// Ranges (meters): `major` ≥ `semi` ≥ `minor` (not enforced, but conventional).
+/// `major`, `semi` and `minor` are the divisors [`Anisotropy::lag`] applies,
+/// so storing metres here and also a structure range divides the lag twice.
+/// A variogram keeps range ratios here (`major` is 1) and puts the major
+/// range, in metres, on the structure. `major` ≥ `semi` ≥ `minor` is
+/// conventional, not enforced.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Angles {
     pub azimuth: f64,

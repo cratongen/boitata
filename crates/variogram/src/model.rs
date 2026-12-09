@@ -23,7 +23,9 @@ pub enum Model {
         order: f64,
     },
     /// Power model (non-stationary): `g(h) = (h/range)^exponent`, unbounded.
-    /// Here `range` acts as the base length and `sill` as the scaling factor.
+    /// A valid variogram only for `0 < exponent < 2`. It is not mean-square
+    /// differentiable at any exponent. Here `range` acts as the base length
+    /// and `sill` as the scaling factor.
     Power {
         exponent: f64,
     },
@@ -54,6 +56,13 @@ impl Structure {
             return Err(crate::error::VarioError::InvalidParameters(
                 "structure sill must be finite and >= 0, range finite and > 0".into(),
             ));
+        }
+        if let Model::Power { exponent } = self.model
+            && !(exponent.is_finite() && exponent > 0.0 && exponent < 2.0)
+        {
+            return Err(crate::error::VarioError::InvalidParameters(format!(
+                "power exponent must lie in (0, 2), got {exponent}"
+            )));
         }
         Ok(())
     }
@@ -319,11 +328,13 @@ fn matern_d_shape(order: f64, t: f64) -> (f64, f64) {
 /// are continuous but nowhere differentiable, so a dip reading on it constrains
 /// a derivative that does not exist. The gradient–gradient covariance of those
 /// models is genuinely `+∞` at zero lag, not merely awkward to evaluate.
+/// The power model is never mean-square differentiable: `h^(α−2)` diverges
+/// at the origin for every valid `α < 2`.
 pub fn is_differentiable(model: Model) -> bool {
     match model {
         Model::Gaussian | Model::Cubic | Model::SineHole => true,
         Model::Matern { order } => order >= 1.0,
-        Model::Power { exponent } => exponent >= 2.0,
+        Model::Power { .. } => false,
         Model::Spherical | Model::Exponential | Model::PentaSpherical | Model::Circular => false,
     }
 }
@@ -385,6 +396,29 @@ mod tests {
         let b = shape(Model::Power { exponent: 1.5 }, 200.0, 100.0);
         assert!(b > a);
         assert!((a - 1.0).abs() < 1e-12); // (100/100)^1.5 = 1
+    }
+
+    #[test]
+    fn power_exponent_must_lie_in_zero_two() {
+        let bad = |exponent: f64| {
+            Structure::new(Model::Power { exponent }, 1.0, 10.0)
+                .validate()
+                .is_err()
+        };
+        assert!(bad(0.0) && bad(-1.0) && bad(2.0));
+        assert!(
+            Structure::new(Model::Power { exponent: 1.5 }, 1.0, 10.0)
+                .validate()
+                .is_ok()
+        );
+        assert!(!is_differentiable(Model::Power { exponent: 2.0 }));
+        assert!(!is_differentiable(Model::Power { exponent: 1.5 }));
+        let power = crate::CoregStructure {
+            model: Model::Power { exponent: 1.0 },
+            range: 10.0,
+            sills: vec![vec![1.0]],
+        };
+        assert!(crate::Coregionalization::new(vec![vec![0.0]], vec![power]).is_err());
     }
 
     #[test]

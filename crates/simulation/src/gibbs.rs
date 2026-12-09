@@ -171,6 +171,20 @@ impl GibbsSystem {
         }
         Ok(y)
     }
+
+    /// Full conditional of site `i` given the other entries of `y`:
+    /// mean and standard deviation. `None` when the precision row is singular.
+    pub(crate) fn conditional(&self, y: &[f64], i: usize) -> Option<(f64, f64)> {
+        let n = self.n;
+        let row = &self.precision[i * n..(i + 1) * n];
+        let pii = row[i];
+        if pii.abs() < 1e-300 {
+            return None;
+        }
+        let mean = -(dot(row, y) - pii * y[i]) / pii;
+        let sd = (1.0 / pii).sqrt();
+        Some((mean, sd))
+    }
 }
 
 /// Eight partial sums, then this tree. Multiply and add stay separate, and the
@@ -264,19 +278,120 @@ fn draw_truncated(rng: &mut StdRng, mean: f64, sd: f64, lo: f64, hi: f64) -> f64
     let a = (lo - mean) / sd;
     let b = (hi - mean) / sd;
     let (pa, pb) = (phi(a), phi(b));
-    if pb - pa < 1e-12 {
-        // Degenerate interval: return the clamped mean.
-        return mean.clamp(lo, hi);
+    if (pb - pa)
+        .partial_cmp(&1e-12)
+        .is_none_or(|order| order.is_lt())
+    {
+        // The tails of Φ underflow. The mass sits on the nearer endpoint,
+        // and a facies interval is (lo, hi], so the endpoint `lo` is the
+        // previous facies.
+        return in_half_open(mean.clamp(lo, hi), lo, hi);
     }
     let u: f64 = rng.gen_range(pa..pb);
     let z = probit(u);
     (mean + sd * z).clamp(lo, hi)
 }
 
+/// Draw from `N(mean, sd²)` truncated to the union of half-open intervals.
+pub(crate) fn draw_on_intervals(
+    rng: &mut StdRng,
+    mean: f64,
+    sd: f64,
+    intervals: &[(f64, f64)],
+) -> f64 {
+    if intervals.is_empty() {
+        return mean;
+    }
+    let draw = |rng: &mut StdRng, lo: f64, hi: f64| {
+        in_half_open(draw_truncated(rng, mean, sd, lo, hi), lo, hi)
+    };
+    if intervals.len() == 1 {
+        let (lo, hi) = intervals[0];
+        return draw(rng, lo, hi);
+    }
+    let mass: Vec<f64> = intervals
+        .iter()
+        .map(|&(lo, hi)| (phi((hi - mean) / sd) - phi((lo - mean) / sd)).max(0.0))
+        .collect();
+    let total: f64 = mass.iter().sum();
+    let chosen = if total >= 1e-12 {
+        let mut u = rng.gen_range(0.0..total);
+        let mut chosen = intervals.len() - 1;
+        for (i, &p) in mass.iter().enumerate() {
+            if u < p {
+                chosen = i;
+                break;
+            }
+            u -= p;
+        }
+        chosen
+    } else {
+        nearest_interval(mean, intervals)
+    };
+    let (lo, hi) = intervals[chosen];
+    draw(rng, lo, hi)
+}
+
+fn nearest_interval(mean: f64, intervals: &[(f64, f64)]) -> usize {
+    (0..intervals.len())
+        .min_by(|&i, &j| {
+            let gap = |k: usize| {
+                let (lo, hi) = intervals[k];
+                if mean < lo {
+                    lo - mean
+                } else if mean > hi {
+                    mean - hi
+                } else {
+                    0.0
+                }
+            };
+            gap(i).total_cmp(&gap(j))
+        })
+        .unwrap_or(0)
+}
+
+/// `y` into `(lo, hi]`. A draw sitting on `lo` classifies as the previous facies.
+fn in_half_open(y: f64, lo: f64, hi: f64) -> f64 {
+    if y > lo && y <= hi {
+        return y;
+    }
+    if lo.is_finite() {
+        let up = lo.next_up();
+        if up <= hi {
+            return up;
+        }
+    }
+    if hi.is_finite() && hi > lo {
+        return hi;
+    }
+    if y.is_finite() { y } else { 0.0 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use variogram::model::Model;
+
+    #[test]
+    fn a_far_tail_stays_above_the_open_edge() {
+        // Φ(9) − Φ(8) underflows below 1e-12, so the draw used to clamp to 8,
+        // which is outside the facies interval (8, 9].
+        let locs = [(0.0, 0.0, 0.0)];
+        let bounds = [(8.0, 9.0)];
+        let vg = Variogram::single(Model::Spherical, 1.0, 10.0);
+        let y = gibbs(
+            &locs,
+            &bounds,
+            &vg,
+            &GibbsParams {
+                iterations: 5,
+                burn_in: 1,
+                seed: 1,
+            },
+        )
+        .unwrap();
+        assert!(y[0] > 8.0 && y[0] <= 9.0, "{}", y[0]);
+    }
 
     #[test]
     fn respects_all_bounds() {

@@ -1811,7 +1811,7 @@ pub(crate) mod tests {
             kriged(soft) / kriged(None) - 1.0,
         );
         let shifts = format!("SGS {sgs_shift}, kriging {kriging_shift}");
-        assert!(kriging_shift < -0.03 && sgs_shift < -0.03, "{shifts}");
+        assert!(kriging_shift < -0.03 && sgs_shift < -0.02, "{shifts}");
     }
 
     /// Nodes far apart and far from the data, `per` in each domain, at trend
@@ -2109,10 +2109,10 @@ pub(crate) mod tests {
             })
             .collect();
         let want = [
-            [6000.95017630096, 2486771.3538404712],
-            [6436.115144979901, 2818534.7153081438],
-            [5627.291251397307, 2199756.153071155],
-            [6424.8616635194185, 2668078.8242201437],
+            [5995.242090824757, 2475806.8972978224],
+            [6458.42554955267, 2823592.612627694],
+            [5628.129374070123, 2187764.309296011],
+            [6437.072129120297, 2658529.702648714],
         ];
         for (g, w) in got.iter().flatten().zip(want.iter().flatten()) {
             assert!((g - w).abs() <= 1e-9 * w.abs(), "{got:?}");

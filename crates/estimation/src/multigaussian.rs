@@ -70,6 +70,34 @@ fn above(y: f64, (m, s): (f64, f64)) -> f64 {
     }
 }
 
+/// Score threshold `yc` such that `table.back(y) > c` iff `y > yc`.
+fn cutoff_score(table: &NormalScoreTable, c: f64) -> f64 {
+    let n = table.values.len();
+    if n == 0 {
+        return f64::NAN;
+    }
+    let (lo, hi) = table.tails;
+    if c >= hi {
+        return f64::INFINITY;
+    }
+    if c < lo || (c == lo && lo < table.values[0]) {
+        return f64::NEG_INFINITY;
+    }
+    if n == 1 {
+        return if c < table.values[0] {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
+    }
+    let first = table.values.partition_point(|v| *v < c);
+    let last = table.values.partition_point(|v| *v <= c);
+    if last > first {
+        return table.scores[last - 1];
+    }
+    table.forward(c)
+}
+
 /// The average of the Gaussian score distributions `gaussians`, each a
 /// kriged mean and standard deviation, back-transformed through `table` and
 /// summarized.
@@ -98,7 +126,7 @@ pub fn conditional(
     let mut probability_above = vec![];
     let mut mean_above = vec![];
     for &c in cutoffs {
-        let yc = table.forward(c);
+        let yc = cutoff_score(table, c);
         let (mut p, mut partial) = (0.0, 0.0);
         for &g in gaussians {
             let q = above(yc, g);
@@ -121,6 +149,28 @@ pub fn conditional(
     let quantile_values = quantiles
         .iter()
         .map(|&u| {
+            if u <= 0.0 {
+                return if gaussians.iter().all(|&(_, s)| s == 0.0) {
+                    let min_m = gaussians
+                        .iter()
+                        .map(|&(m, _)| m)
+                        .fold(f64::INFINITY, f64::min);
+                    table.back(min_m)
+                } else {
+                    table.back(f64::NEG_INFINITY)
+                };
+            }
+            if u >= 1.0 {
+                return if gaussians.iter().all(|&(_, s)| s == 0.0) {
+                    let max_m = gaussians
+                        .iter()
+                        .map(|&(m, _)| m)
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    table.back(max_m)
+                } else {
+                    table.back(f64::INFINITY)
+                };
+            }
             let (mut lo, mut hi) = (lo - 1.0, hi + 1.0);
             for _ in 0..100 {
                 let mid = 0.5 * (lo + hi);
@@ -152,7 +202,7 @@ fn in_scores(table: &NormalScoreTable, searches: &[Search]) -> Vec<Search> {
         .cloned()
         .map(|mut s| {
             if let Some(h) = &mut s.high_grade {
-                h.threshold = table.forward(h.threshold);
+                h.threshold = cutoff_score(table, h.threshold);
             }
             s
         })
@@ -481,5 +531,41 @@ mod tests {
                 })
         };
         assert_eq!(run(1), run(8));
+    }
+
+    #[test]
+    fn tail_bounds_tied_cutoffs_and_hard_datum_zero_quantile() {
+        let ns = normal_score(&[0.0, 0.0, 0.0, 1.0, 2.0, 5.0], None).unwrap();
+        let table = ns.table;
+        // Default tails clamp out-of-range forward values to table edges (no ±7.94 spike).
+        assert_eq!(table.forward(-1.0), table.scores[0]);
+        assert_eq!(table.forward(10.0), table.scores[5]);
+        // Widened tails keep finite scores at/beyond bounds (no ±inf poisoning kriging/SGS).
+        let wide = table.clone().with_tails(-2.0, 10.0);
+        assert!(wide.forward(-2.0).is_finite() && wide.forward(-2.0) < table.scores[0]);
+        assert!(wide.forward(10.0).is_finite() && wide.forward(10.0) > table.scores[5]);
+
+        // Cutoffs outside tails: P(Z > c) = 0 above hi (mean_above = NaN), P = 1 below lo.
+        let c = conditional(&table, &[(0.0, 1.0)], &[-1.0, 0.0, 5.0, 20.0], &[0.0, 1.0]);
+        assert_eq!(c.probability_above[0], 1.0);
+        assert!((c.mean_above[0] - c.mean).abs() < 1e-12);
+        // Tied cutoff c = 0.0 uses scores[last - 1] = scores[2], not mean(scores[0..3]).
+        let expected_p0 = phi(-table.scores[2]);
+        assert!(
+            (c.probability_above[1] - expected_p0).abs() < 1e-12,
+            "got {} expected {expected_p0}",
+            c.probability_above[1]
+        );
+        assert_eq!(c.probability_above[2], 0.0);
+        assert!(c.mean_above[2].is_nan());
+        assert_eq!(c.probability_above[3], 0.0);
+        assert!(c.mean_above[3].is_nan());
+
+        // Hard datum (s = 0): quantile(0.0) returns table.back(m), not table.back(m - 1.0).
+        let m = table.scores[4];
+        let hard = conditional(&table, &[(m, 0.0)], &[], &[0.0, 0.5, 1.0]);
+        assert_eq!(hard.quantile_values[0], table.back(m));
+        assert_eq!(hard.quantile_values[1], table.back(m));
+        assert_eq!(hard.quantile_values[2], table.back(m));
     }
 }

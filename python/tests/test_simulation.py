@@ -1320,22 +1320,23 @@ def test_multivariate_and_categorical_checks():
             bt.check_realizations(nodes, args, points, "a", **options)
 
 
-def _cosimulation_case():
+def _cosimulation_case(side=40):
+    local = np.random.default_rng(0)
     model = bt.Variogram([("spherical", 1.0, 10.0)])
-    nodes = bt.BlockModel((0.5, 0.5), (1.0, 1.0), (40, 40))
-    far = bt.PointSet(rng.uniform(1000, 2000, (500, 2)), {"v": rng.normal(size=500)})
+    nodes = bt.BlockModel((0.5, 0.5), (1.0, 1.0), (side, side))
+    far = bt.PointSet(local.uniform(1000, 2000, (500, 2)), {"v": local.normal(size=500)})
     field = bt.SGS(model, bt.Search(radius=30, max_samples=16)).fit(far, "v")
     secondary = field.simulate(nodes, n=2, seed=9, keep=True, path="random").realizations
-    rows = rng.choice(1600, 100, replace=False)
     s = secondary[0]
+    rows = np.unique(np.concatenate([[s.argmin(), s.argmax()], local.choice(side * side, 98, replace=False)]))
     scores = (s - s.mean()) / s.std()
-    grade = np.exp(0.7 * scores[rows] + np.sqrt(0.51) * rng.normal(size=100))
+    grade = np.exp(0.7 * scores[rows] + np.sqrt(0.51) * local.normal(size=len(rows)))
     points = bt.PointSet(nodes.coords[rows], {"v": grade, "s": s[rows]})
     return model, nodes, secondary, rows, points
 
 
 def test_collocated_cosimulation_reproduces_correlation_histogram_and_variogram():
-    model, nodes, secondary, rows, points = _cosimulation_case()
+    model, nodes, secondary, rows, points = _cosimulation_case(side=60)
     s = secondary[0]
     search = bt.Search(radius=30, max_samples=16)
     sgs = bt.SGS(model, search).fit(points, "v", secondary="s")

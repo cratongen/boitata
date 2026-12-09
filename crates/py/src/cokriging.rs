@@ -147,12 +147,41 @@ impl Cokriging {
         Ok(slf)
     }
 
-    /// Estimates of `variable`; `collocated` maps a variable index to its
-    /// values at every target, or to the column of `targets` holding them,
-    /// for collocated cokriging. `anisotropy` (a LocalAnisotropy) gives each
-    /// target its own search ellipsoid and the anisotropy of every structure
-    /// and cross term, taken from the nearest location.
-    #[pyo3(signature = (targets, *, variable=0, return_variance=false, anisotropy=None, collocated=None))]
+    /// Estimate ``variable`` at ``targets``.
+    ///
+    /// Parameters
+    /// ----------
+    /// targets : ArrayLike or PointSet or BlockModel
+    ///     Target coordinates (or container carrying them).
+    /// variable : int, default 0
+    ///     Index of the target variable in the coregionalization model.
+    /// return_variance : bool, default False
+    ///     If True, return ``(estimates, variances)``.
+    /// anisotropy : LocalAnisotropy, optional
+    ///     Gives each target its own search ellipsoid and the anisotropy of
+    ///     every structure and cross term, taken from the nearest location.
+    /// collocated : Mapping[int, ArrayLike or Column], optional
+    ///     Maps a variable index to its values at every target (or to the
+    ///     column of ``targets`` holding them) for collocated cokriging.
+    /// collocated_means : Sequence[float], optional
+    ///     One finite mean per variable, required for ordinary cokriging when
+    ///     ``collocated`` is given. Performs standardized collocated ordinary
+    ///     cokriging: secondary values enter shifted as ``z - m_var + m_target``
+    ///     under a single unbiasedness constraint across all weights.
+    ///
+    /// Returns
+    /// -------
+    /// ndarray or tuple of ndarray
+    ///     Predicted values, or ``(values, variances)`` when
+    ///     ``return_variance=True``.
+    ///
+    /// Raises
+    /// ------
+    /// InvalidInput
+    ///     If the estimator is unfitted, ``variable`` is out of range, or
+    ///     ``collocated_means`` is missing or invalid for collocated ordinary
+    ///     cokriging.
+    #[pyo3(signature = (targets, *, variable=0, return_variance=false, anisotropy=None, collocated=None, collocated_means=None))]
     #[allow(clippy::too_many_arguments)]
     fn predict<'py>(
         &self,
@@ -162,6 +191,7 @@ impl Cokriging {
         return_variance: bool,
         anisotropy: Option<PyRef<crate::lva::LocalAnisotropy>>,
         collocated: Option<HashMap<usize, Bound<'py, PyAny>>>,
+        collocated_means: Option<Vec<f64>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let (plain, co) = self
             .samples
@@ -181,6 +211,13 @@ impl Cokriging {
                 Ok((k, v))
             })
             .collect::<PyResult<_>>()?;
+        estimation::check_collocated_means(
+            !collocated.is_empty(),
+            &self.kind,
+            collocated_means.as_deref(),
+            self.model.nvar,
+        )
+        .map_err(invalid)?;
         if self.search.clamps() {
             return Err(invalid(
                 "cokriging does not clamp high grades; use mode drop",
@@ -199,6 +236,7 @@ impl Cokriging {
                         &self.search,
                         &self.model,
                         &self.kind,
+                        collocated_means.as_deref(),
                     )
                 })
                 .map_err(invalid)?;
@@ -222,6 +260,7 @@ impl Cokriging {
                             &here,
                             &self.model,
                             &self.kind,
+                            collocated_means.as_deref(),
                         )
                         .ok()
                     })

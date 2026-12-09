@@ -37,7 +37,9 @@ pub use batch::{
 };
 pub use block::{Discretization, block_covariances, block_krige, block_krige_points};
 pub use categorical::{CategoricalIndicator, CategoricalIndicatorSummary, correct_probabilities};
-pub use cokrige::{CoKind, CoSample, cokrige, collocated_cokrige, markov_collocated};
+pub use cokrige::{
+    CoKind, CoSample, check_collocated_means, cokrige, collocated_cokrige, markov_collocated,
+};
 pub use disjunctive::{DisjunctiveKriging, GaussianSample};
 pub use error::{EstimError, Result};
 pub use idw::{idw, nearest};

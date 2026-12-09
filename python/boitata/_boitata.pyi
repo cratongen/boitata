@@ -1625,6 +1625,7 @@ class Cokriging:
         return_variance: bool = False,
         anisotropy: LocalAnisotropy | None = None,
         collocated: Mapping[int, ArrayLike | Column] | None = None,
+        collocated_means: Sequence[float] | None = None,
     ) -> Any: ...
 
 class DisjunctiveKriging:

@@ -86,8 +86,8 @@ pub fn krige(
     samples: &[Sample],
     vg: &Variogram,
 ) -> Result<Estimate> {
-    if let Some(c) = Clusters::find(samples) {
-        let e = krige(kind, target, &c.merge(samples, vg), vg)?;
+    if let Some(c) = Clusters::find(samples, vg) {
+        let e = krige(kind, target, &c.merge(samples), vg)?;
         return Ok(c.spread(e, |w| value(kind, w, samples)));
     }
     crate::kernel::krige(kind, target, samples, vg)

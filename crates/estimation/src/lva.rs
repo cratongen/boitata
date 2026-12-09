@@ -8,7 +8,7 @@ use rayon::prelude::*;
 use variogram::{Angles, Anisotropy, Coregionalization, Variogram};
 
 use crate::Sample;
-use crate::cokrige::{CoKind, CoSample, collocated_cokrige};
+use crate::cokrige::{CoKind, CoSample, check_collocated_means, collocated_cokrige};
 use crate::error::{EstimError, Result};
 use crate::krige::Estimate;
 use crate::search::{Search, SearchTree};
@@ -44,11 +44,25 @@ fn column(m: &Matrix3<f64>, i: usize) -> Vector3<f64> {
 
 /// Right-handed frame from a major and an approximate semi-major direction.
 fn frame(major: Vector3<f64>, semi: Vector3<f64>) -> (Vector3<f64>, Vector3<f64>) {
-    let mut major = major.normalize();
+    let mut major = if major.norm() > 1e-12 && major.iter().all(|v| v.is_finite()) {
+        major.normalize()
+    } else {
+        Vector3::y()
+    };
     if major.z > 0.0 {
         major = -major;
     }
-    let semi = (semi - major * major.dot(&semi)).normalize();
+    let perp = semi - major * major.dot(&semi);
+    let semi = if perp.norm() > 1e-12 && perp.iter().all(|v| v.is_finite()) {
+        perp.normalize()
+    } else {
+        let fallback = Vector3::z().cross(&major);
+        if fallback.norm() > 1e-12 {
+            fallback.normalize()
+        } else {
+            Vector3::x()
+        }
+    };
     (major, semi)
 }
 
@@ -356,13 +370,16 @@ impl LocalAnisotropy {
     /// Averages, over all locations within `radius`, the direction tensors of
     /// the major and semi-major axes, the ratios and the scales.
     pub fn smooth(&self, radius: f64) -> Self {
-        let axes: Vec<(Matrix3<f64>, Matrix3<f64>)> = (0..self.len())
+        let frames: Vec<(Vector3<f64>, Vector3<f64>)> = (0..self.len())
             .map(|i| {
                 let [a, d, r] = self.angles[i];
                 let m = boitata_core::rotation_matrix(a, d, r);
-                let (major, semi) = (m.row(0).transpose(), m.row(1).transpose());
-                (major * major.transpose(), semi * semi.transpose())
+                (m.row(0).transpose(), m.row(1).transpose())
             })
+            .collect();
+        let axes: Vec<(Matrix3<f64>, Matrix3<f64>)> = frames
+            .iter()
+            .map(|(major, semi)| (major * major.transpose(), semi * semi.transpose()))
             .collect();
         let samples: Vec<Sample> = self.coords.iter().map(|&p| Sample::new(p, 0.0)).collect();
         let search = Search {
@@ -380,11 +397,21 @@ impl LocalAnisotropy {
         let (averaged, scales): (Vec<_>, Vec<_>) = self
             .coords
             .par_iter()
-            .map(|p| {
+            .enumerate()
+            .map(|(idx, p)| {
                 let near = tree.neighbors(p).unwrap_or_default();
-                let major: Matrix3<f64> = near.iter().map(|&i| axes[i].0).sum();
-                let semi: Matrix3<f64> = near.iter().map(|&i| axes[i].1).sum();
-                let n = near.len().max(1) as f64;
+                if near.is_empty() {
+                    let (major, semi) = frames[idx];
+                    return ((major, semi, self.ratios[idx]), self.scales[idx]);
+                }
+                let major_t: Matrix3<f64> = near.iter().map(|&i| axes[i].0).sum();
+                let semi_t: Matrix3<f64> = near.iter().map(|&i| axes[i].1).sum();
+                let major = top(&major_t);
+                // Project the semi-major tensor orthogonal to `major` so tied
+                // splits (e.g. equal 90° pairs) pick an orthogonal semi axis.
+                let proj = Matrix3::identity() - major * major.transpose();
+                let semi = top(&(proj * semi_t * proj));
+                let n = near.len() as f64;
                 let ratios = near.iter().fold([0.0, 0.0], |acc, &i| {
                     [
                         acc[0] + self.ratios[i][0] / n,
@@ -393,7 +420,7 @@ impl LocalAnisotropy {
                 });
                 let scale = near.iter().map(|&i| self.scales[i] / n).sum::<f64>();
                 let ratios = ratios.map(|r| r.min(1.0));
-                ((top(&major), top(&semi), ratios), scale)
+                ((major, semi, ratios), scale)
             })
             .unzip();
         Self {
@@ -439,9 +466,10 @@ pub struct WindowFit {
 }
 
 /// Experimental variogram of one window: per (sector, lag) bin the pair
-/// count, the squared-difference sum, the mean (major, semi) separation,
-/// folded onto one side, and the mean squared minor separation; and the
-/// variance of the window's values.
+/// count, the squared-difference sum, the mean (major, semi) separation
+/// (rescaled to the mean in-plane lag so wide sectors do not shrink lags),
+/// and the mean squared minor separation; and the variance of the window's
+/// values.
 struct Bins {
     count: Vec<f64>,
     sq: Vec<f64>,
@@ -469,6 +497,7 @@ impl Bins {
             across: vec![0.0; n],
             variance: 0.0,
         };
+        let mut planar = vec![0.0; n];
         let k = near.len().max(1) as f64;
         let mean = near.iter().map(|&i| values[i]).sum::<f64>() / k;
         b.variance = near
@@ -498,13 +527,22 @@ impl Bins {
                 b.sq[at] += (values[i] - values[j]).powi(2);
                 b.along[at][0] += c.x;
                 b.along[at][1] += c.y;
+                planar[at] += c.x.hypot(c.y);
                 b.across[at] += c.z * c.z;
             }
         }
         for at in 0..n {
             if b.count[at] > 0.0 {
                 let w = b.count[at];
-                b.along[at] = b.along[at].map(|v| v / w);
+                let mean_r = planar[at] / w;
+                let norm = b.along[at][0].hypot(b.along[at][1]);
+                if norm > 1e-12 * planar[at] {
+                    let s = mean_r / norm;
+                    b.along[at] = [b.along[at][0] * s, b.along[at][1] * s];
+                } else {
+                    let mid = ((at / lags) as f64 + 0.5) * width;
+                    b.along[at] = [mean_r * mid.cos(), -mean_r * mid.sin()];
+                }
                 b.across[at] /= w;
                 b.sq[at] /= 2.0 * w;
             }
@@ -543,8 +581,16 @@ impl Bins {
 
     /// Best (theta, ratio, scale): a coarse grid, then a pattern search with
     /// halving steps. `turn` false keeps theta at 0.
-    fn fit(&self, vg: &Variogram, minor: f64, turn: bool) -> (f64, f64, f64) {
-        let f = |p: [f64; 3]| self.misfit(vg, p[0].to_radians(), p[1].exp(), minor, p[2].exp());
+    fn fit(&self, vg: &Variogram, minor: f64, base_scale: f64, turn: bool) -> (f64, f64, f64) {
+        let f = |p: [f64; 3]| {
+            self.misfit(
+                vg,
+                p[0].to_radians(),
+                p[1].exp(),
+                minor,
+                base_scale * p[2].exp(),
+            )
+        };
         let thetas: Vec<f64> = match turn {
             true => (0..18).map(|k| k as f64 * 10.0).collect(),
             false => vec![0.0],
@@ -590,7 +636,7 @@ impl Bins {
             step = step.map(|s| s / 2.0);
         }
         let [t, r, s] = best.0;
-        (t.rem_euclid(180.0), r.exp(), s.exp())
+        (t.rem_euclid(180.0), r.exp(), base_scale * s.exp())
     }
 }
 
@@ -642,6 +688,7 @@ pub fn local_parameters(
             let angles = [g.azimuth, g.dip, g.rake];
             let ratios = [g.semi / g.major, g.minor / g.major];
             LocalAnisotropy::new(vec![(0.0, 0.0, 0.0)], vec![angles], vec![ratios])?
+                .with_scales(vec![g.major])?
         }
         None => LocalAnisotropy::new(vec![(0.0, 0.0, 0.0)], vec![[0.0; 3]], vec![[1.0; 2]])?,
     };
@@ -664,13 +711,14 @@ pub fn local_parameters(
         .enumerate()
         .map(|(n, p)| {
             let [ratio, minor] = at_nodes.ratios[n];
+            let base_scale = at_nodes.scales[n];
             let mut near = tree.neighbors(p).unwrap_or_default();
             near.sort_unstable();
             let bins = Bins::gather(&near, coords, values, &frames, params);
             let (theta, ratio, scale) = if bins.pairs() < params.min_pairs {
-                (0.0, ratio, 1.0)
+                (0.0, ratio, base_scale)
             } else {
-                bins.fit(&shape, minor, field.is_none())
+                bins.fit(&shape, minor, base_scale, field.is_none())
             };
             let (s, c) = theta.to_radians().sin_cos();
             let back = node_frames[n].transpose();
@@ -720,6 +768,8 @@ pub fn local_neighbors(
 /// target), each target searching and modeling with `local[i]`: primary and
 /// secondaries share its ellipsoid (`search.radius` along the major axis),
 /// and every structure and cross term of `model` takes its anisotropy.
+/// Under [`CoKind::Ordinary`] with non-empty `collocated`, `collocated_means`
+/// supplies the variable means for standardized collocated ordinary cokriging.
 #[allow(clippy::too_many_arguments)]
 pub fn cokrige_many_local(
     targets: &[Point],
@@ -730,6 +780,7 @@ pub fn cokrige_many_local(
     search: &Search,
     model: &Coregionalization,
     kind: &CoKind,
+    collocated_means: Option<&[f64]>,
 ) -> Result<Vec<Option<Estimate>>> {
     if search.clamps() {
         return Err(invalid("cokriging does not clamp high grades"));
@@ -737,6 +788,7 @@ pub fn cokrige_many_local(
     if collocated.iter().any(|(_, v)| v.len() != targets.len()) {
         return Err(invalid("one collocated value per target"));
     }
+    check_collocated_means(!collocated.is_empty(), kind, collocated_means, model.nvar)?;
     let plain: Vec<Sample> = samples
         .iter()
         .map(|s| Sample::new(s.loc, s.value))
@@ -753,7 +805,16 @@ pub fn cokrige_many_local(
                     ..model.clone()
                 };
                 let here: Vec<(usize, f64)> = collocated.iter().map(|(k, v)| (*k, v[i])).collect();
-                collocated_cokrige(target, target_var, &near, &here, &model, kind).ok()
+                collocated_cokrige(
+                    target,
+                    target_var,
+                    &near,
+                    &here,
+                    &model,
+                    kind,
+                    collocated_means,
+                )
+                .ok()
             })
         })
         .collect())
@@ -1328,6 +1389,7 @@ mod tests {
                 &cosearch(40.0, 20),
                 &lmc(30.0, 1.0, None),
                 &kind,
+                None,
             )
             .unwrap();
             let global = lmc(30.0 * scale, 1.0, Some(aniso.clone()));
@@ -1372,6 +1434,7 @@ mod tests {
             &search,
             &lmc(30.0, 1.0, None),
             &CoKind::Ordinary,
+            None,
         )
         .unwrap();
         for (i, (t, e)) in targets.iter().zip(&ours).enumerate() {
@@ -1408,6 +1471,7 @@ mod tests {
             &search,
             &lmc(30.0, 0.0, None),
             &CoKind::Ordinary,
+            None,
         )
         .unwrap();
         let primary: Vec<CoSample> = samples.iter().filter(|s| s.var == 0).cloned().collect();
@@ -1469,6 +1533,7 @@ mod tests {
             &search,
             &model,
             &kind,
+            None,
         )
         .unwrap();
         for (i, t) in targets.iter().enumerate() {
@@ -1477,7 +1542,8 @@ mod tests {
             let one = LocalAnisotropy::new(vec![*t], vec![local.angles[i]], vec![local.ratios[i]])
                 .unwrap();
             let want =
-                cokrige_many_local(&[*t], 0, &one, &appended, &[], &search, &model, &kind).unwrap();
+                cokrige_many_local(&[*t], 0, &one, &appended, &[], &search, &model, &kind, None)
+                    .unwrap();
             let (got, want) = (ours[i].as_ref().unwrap(), want[0].as_ref().unwrap());
             assert!((got.value - want.value).abs() < 1e-9);
             assert!((got.variance - want.variance).abs() < 1e-9);
@@ -1505,6 +1571,7 @@ mod tests {
                         &cosearch(30.0, 16),
                         &lmc(30.0, 1.0, None),
                         &CoKind::Ordinary,
+                        Some(&[0.5, 0.8]),
                     )
                     .unwrap()
                     .iter()
@@ -1516,5 +1583,82 @@ mod tests {
                 })
         };
         assert_eq!(run(1), run(8));
+    }
+
+    #[test]
+    fn smooth_degenerate_splits_preserves_major_range_and_no_wide_sector_shrinkage() {
+        // 1. Equal 90-degree split and negative/empty radius must not produce NaN or panic.
+        let split = LocalAnisotropy::new(
+            vec![(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)],
+            vec![[0.0, 0.0, 0.0], [90.0, 0.0, 0.0]],
+            vec![[0.5, 0.2]; 2],
+        )
+        .unwrap();
+        for smoothed in [split.smooth(5.0), split.smooth(-1.0)] {
+            for i in 0..smoothed.len() {
+                assert!(smoothed.angles[i].iter().all(|a| a.is_finite()));
+                let _ = smoothed.anisotropy(i);
+            }
+        }
+
+        // 2. local_parameters preserves angles.major != 1.0 on the base variogram.
+        let vg_scaled = gaussian(1.0).with_anisotropy(
+            Anisotropy::new(Angles {
+                azimuth: 30.0,
+                dip: 0.0,
+                rake: 0.0,
+                major: 20.0,
+                semi: 10.0,
+                minor: 5.0,
+            })
+            .unwrap(),
+        );
+        let fallback_params = WindowFit {
+            window: 10.0,
+            lag: 2.0,
+            max_lag: 8.0,
+            sectors: 4,
+            min_pairs: 1000,
+        };
+        let kept = local_parameters(
+            &[(0.0, 0.0, 0.0)],
+            &[(0.0, 0.0, 0.0), (5.0, 0.0, 0.0)],
+            &[1.0, 2.0],
+            &vg_scaled,
+            None,
+            &fallback_params,
+        )
+        .unwrap();
+        assert!((kept.scales[0] - 20.0).abs() < 1e-12);
+        assert!((kept.anisotropy(0).angles.major - 20.0).abs() < 1e-12);
+
+        // 3. Single wide sector (sectors = 1) does not shrink lags by 2/pi.
+        let mut coords = vec![(0.0, 0.0, 0.0)];
+        let mut values = vec![0.0];
+        let r = 10.0;
+        for k in 0..36 {
+            let psi = k as f64 * std::f64::consts::PI / 36.0;
+            coords.push((r * psi.cos(), r * psi.sin(), 0.0));
+            values.push(1.0);
+        }
+        let frames = vec![Matrix3::identity(); coords.len()];
+        let near: Vec<usize> = (0..coords.len()).collect();
+        let wide = WindowFit {
+            window: 25.0,
+            lag: 2.0,
+            max_lag: 22.0,
+            sectors: 1,
+            min_pairs: 10,
+        };
+        let bins = Bins::gather(&near, &coords, &values, &frames, &wide);
+        // Bin for lag [10, 12) contains all 36 origin-to-ring pairs (dist == 10.0)
+        // plus ring-to-ring chords in [10, 12); every pair in that bin has planar
+        // lag >= 10.0, so the representative lag must be >= 10.0 (not ~6.37).
+        let at = 5;
+        let rep_lag = bins.along[at][0].hypot(bins.along[at][1]);
+        assert!(
+            rep_lag >= r - 1e-9,
+            "wide-sector representative lag shrunk to {rep_lag}"
+        );
     }
 }

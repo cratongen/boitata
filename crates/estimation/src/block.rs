@@ -139,8 +139,8 @@ pub fn block_krige_points(
         ));
     }
     crate::krige::check_simple(kind, vg)?;
-    if let Some(c) = Clusters::find(samples) {
-        let e = block_krige_points(kind, pts, &c.merge(samples, vg), vg)?;
+    if let Some(c) = Clusters::find(samples, vg) {
+        let e = block_krige_points(kind, pts, &c.merge(samples), vg)?;
         return Ok(c.spread(e, |w| crate::krige::value(kind, w, samples)));
     }
     let ordinary = !matches!(kind, Kind::Simple { .. });

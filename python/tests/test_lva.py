@@ -56,8 +56,11 @@ def test_cokriging_with_a_uniform_field_equals_global_anisotropy():
         )
 
     at = bt.PointSet(targets, {"s": np.sin(targets[:, 0] / 12)})
-    local = cokriging().predict(at, anisotropy=field, collocated={1: "s"})
-    reference = cokriging(rotation=(35.0, 0.0, 0.0), ratios=(0.3, 1.0)).predict(at, collocated={1: at["s"]})
+    means = [float(values.mean()), float(secondary.mean())]
+    local = cokriging().predict(at, anisotropy=field, collocated={1: "s"}, collocated_means=means)
+    reference = cokriging(rotation=(35.0, 0.0, 0.0), ratios=(0.3, 1.0)).predict(
+        at, collocated={1: at["s"]}, collocated_means=means
+    )
     np.testing.assert_allclose(local, reference, atol=1e-9)
 
 

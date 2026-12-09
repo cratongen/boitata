@@ -624,3 +624,61 @@ def test_unit_array_cutoffs_are_converted():
         bt.grade_tonnage([0.5, 1.5], bt.UnitArray([10000.0], "ppm"))
     with pytest.raises(bt.InvalidInput, match="cutoffs: cannot convert"):
         bt.grade_tonnage(v, bt.UnitArray([1.0], "m"))
+
+
+def test_indicator_kriging_with_search_keeps_string_threshold():
+    ppb = samples.convert_units("au", to="ppb")
+    wider = bt.Search(radius=80, max_samples=16)
+    expected = bt.IndicatorKriging(variogram, wider, threshold=1000.0).fit(ppb, "au").predict(grid)
+    unfitted = bt.IndicatorKriging(variogram, search, threshold="1 g/t").with_search(wider).fit(ppb, "au")
+    np.testing.assert_allclose(unfitted.predict(grid), expected)
+    refitted = (
+        bt.IndicatorKriging(variogram, search, threshold="1 g/t")
+        .fit(samples, "au")
+        .with_search(wider)
+        .fit(ppb, "au")
+    )
+    np.testing.assert_allclose(refitted.predict(grid), expected)
+
+
+def test_calibrate_search_and_weight_declustering_check_units_crs_and_rotation():
+    data_m = bt.PointSet(samples.coords, samples.attributes, length_unit="m", crs="EPSG:31982")
+    targets_m = bt.BlockModel((0, 0, 0), (20, 20, 1), (5, 5, 1), length_unit="m", crs="EPSG:31982")
+    vg_m = bt.Variogram([("spherical", 0.25, 40.0)], length_unit="m")
+    s_m = bt.Search(radius=60.0, max_samples=12, length_unit="m")
+    vg_ft = bt.Variogram([("spherical", 0.25, 40.0 / FT)], length_unit="ft")
+    s_ft = bt.Search(radius=60.0 / FT, max_samples=12, length_unit="ft")
+
+    ok_m = bt.OrdinaryKriging(vg_m, s_m).fit(data_m, "au")
+    ok_ft = bt.OrdinaryKriging(vg_ft, s_ft).fit(data_m, "au")
+    cal_m = bt.calibrate_search(ok_m, [s_m], targets_m)
+    cal_ft = bt.calibrate_search(ok_ft, [s_ft], targets_m)
+    for col in cal_m.column_names:
+        np.testing.assert_allclose(cal_ft[col], cal_m[col], rtol=1e-10, atol=1e-12)
+
+    w_m = bt.weight_declustering(data_m, "au", targets_m, estimator=bt.OrdinaryKriging(vg_m, s_m))
+    w_ft = bt.weight_declustering(data_m, "au", targets_m, estimator=bt.OrdinaryKriging(vg_ft, s_ft))
+    np.testing.assert_allclose(w_ft.weights, w_m.weights, rtol=1e-10)
+
+    targets_ft = targets_m.to_length_unit("ft", crs="EPSG:31982")
+    other_crs = bt.BlockModel((0, 0, 0), (20, 20, 1), (5, 5, 1), length_unit="m", crs="EPSG:32722")
+    for bad, match in ((targets_ft, "samples are in m and targets in ft"), (other_crs, "samples are in CRS")):
+        with pytest.raises(bt.InvalidInput, match=match):
+            bt.calibrate_search(ok_m, [s_m], bad)
+        with pytest.raises(bt.InvalidInput, match=match):
+            bt.weight_declustering(data_m, "au", bad, estimator=bt.OrdinaryKriging(vg_m, s_m))
+
+    r = np.random.default_rng(0)
+    xy, z = r.uniform(0, 100, (40, 2)), r.normal(size=40)
+    vg = bt.Variogram([("spherical", 1.0, 20.0)])
+    s = bt.Search(radius=500, max_samples=40)
+    rotated = bt.BlockModel((0, 0, 0), (50, 5, 1), (1, 1, 1), rotation=(90, 0, 0))
+    got = bt.weight_declustering(xy, z, rotated, estimator=bt.BlockKriging(vg, s, (50, 5, 1))).weights
+    expected = bt.weight_declustering(
+        xy, z, rotated.coords[:, :2], estimator=bt.BlockKriging(vg, s, (5, 50, 1))
+    ).weights
+    unrotated = bt.weight_declustering(
+        xy, z, rotated.coords[:, :2], estimator=bt.BlockKriging(vg, s, (50, 5, 1))
+    ).weights
+    np.testing.assert_allclose(got, expected, rtol=1e-12)
+    assert not np.allclose(got, unrotated)

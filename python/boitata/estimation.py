@@ -336,6 +336,8 @@ class _Base:
 
     def cross_validate(self, *, folds: int | None = None) -> CrossValidation:
         """Re-estimates every sample from the others, through the same search passes.
+        Block kriging runs at point support as ordinary kriging, and indicator kriging
+        compares estimated probabilities against the 0/1 indicators.
 
         Parameters
         ----------
@@ -349,7 +351,7 @@ class _Base:
         estimate, variance = self._engine.cross_validate(folds=folds)
         unit = self.unit
         return CrossValidation(
-            tag(self._engine.values, getattr(self, "_unit", None)),
+            tag(self._engine.values, unit),
             tag(estimate, unit),
             tag(variance, squared(unit)),
         )
@@ -445,6 +447,15 @@ class IndicatorKriging(_Base):
                 "indicator", search, variogram, threshold=value * _conversion(unit, data)
             )
         return super().fit(coords, values, **kwargs)
+
+    def with_search(self, search: Searches):
+        estimator = super().with_search(search)
+        if hasattr(self, "_threshold"):
+            estimator._threshold = self._threshold
+        if hasattr(self, "_parameters"):
+            _, variogram = self._parameters
+            estimator._parameters = (search, variogram)
+        return estimator
 
 
 class UniversalKriging(_Base):
@@ -563,7 +574,24 @@ def weight_declustering(coords, values, targets, *, estimator: _Base) -> Declust
         ``weights`` per sample, samples sharing a location sharing one weight, and the declustered ``mean``;
         ``cell_size`` is NaN.
     """
-    return estimator._engine._declustering(coords, values, targets)
+    data_unit, target_unit = getattr(coords, "length_unit", None), getattr(targets, "length_unit", None)
+    if data_unit and target_unit and data_unit != target_unit:
+        raise InvalidInput(
+            f"samples are in {data_unit} and targets in {target_unit}; convert one with to_length_unit('{data_unit}')"
+        )
+    _same_crs(("samples", _crs(coords)), ("targets", _crs(targets)))
+    coords_unit = data_unit or target_unit
+    length = getattr(estimator, "_length_unit", None)
+    if length and coords_unit and length != coords_unit and getattr(estimator, "_undeclared", None):
+        raise InvalidInput(
+            f"the samples are in {coords_unit} and lengths given in {length}, but "
+            f"{' and '.join(estimator._undeclared)} declare no length unit; give them length_unit"
+        )
+    return estimator._engine._declustering(
+        _moved(coords, length, coords_unit),
+        values,
+        _moved(targets, length, coords_unit),
+    )
 
 
 def global_bias(estimate, data, *, weights=None, data_weights=None) -> dict[str, float]:
@@ -695,7 +723,7 @@ def calibrate_search(
     cutoffs = [] if cutoffs is None else [float(c) for c in cutoffs]
     rows = []
     for i, scenario in enumerate(searches):
-        candidate = engine.with_search(scenario)
+        candidate = estimator.with_search(scenario)
         d = candidate.predict(targets, diagnostics=True, domains=domains)
         row = {"scenario": i}
         if grid is not None:
@@ -710,7 +738,7 @@ def calibrate_search(
                 estimate = d["value"][np.isfinite(d["value"])]
                 row |= _recoveries(estimate, row["block_variance"], engine.variogram, anamorphosis, cutoffs)
         if cross_validation:
-            estimate, _ = candidate._point_support().cross_validate(folds=folds)
+            estimate = np.asarray(candidate.cross_validate(folds=folds).estimate, dtype=float)
             row |= _cross_validation(values[keep], estimate[keep], kept_weights)
         rows.append(row)
     keys = list(dict.fromkeys(key for row in rows for key in row))

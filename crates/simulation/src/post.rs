@@ -1543,18 +1543,6 @@ mod tests {
     }
 
     #[test]
-    fn keep_rejects_bad_indices() {
-        let options = |keep| ContinuousOptions {
-            keep,
-            ..Default::default()
-        };
-        let simulate = |_| Ok(vec![0.0]);
-        assert!(continuous(3, &options(Keep::Indices(vec![3])), simulate).is_err());
-        assert!(continuous(3, &options(Keep::Indices(vec![1, 1])), simulate).is_err());
-        assert!(categorical(3, 2, &Keep::Indices(vec![5]), |_| Ok(vec![0])).is_err());
-    }
-
-    #[test]
     fn realizations_folded_from_batches_match_one_by_one() {
         let options = ContinuousOptions {
             cutoffs: vec![5.0],
@@ -1875,6 +1863,14 @@ mod tests {
     fn bad_input_is_an_error() {
         assert!(continuous(0, &ContinuousOptions::default(), fake).is_err());
         assert!(categorical(3, 2, &Keep::None, |_| Ok(vec![2])).is_err());
+        let options = |keep| ContinuousOptions {
+            keep,
+            ..Default::default()
+        };
+        let simulate = |_| Ok(vec![0.0]);
+        assert!(continuous(3, &options(Keep::Indices(vec![3])), simulate).is_err());
+        assert!(continuous(3, &options(Keep::Indices(vec![1, 1])), simulate).is_err());
+        assert!(categorical(3, 2, &Keep::Indices(vec![5]), |_| Ok(vec![0])).is_err());
     }
 
     /// Panels of 20 m holding 4 × 4 blocks of 5 m; the blocks overhang the

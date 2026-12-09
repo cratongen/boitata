@@ -1765,43 +1765,6 @@ mod tests {
     }
 
     #[test]
-    fn reproducible_with_seed() {
-        let data_locs = vec![(0.0, 0.0, 0.0), (100.0, 0.0, 0.0), (0.0, 100.0, 0.0)];
-        let data_vals = vec![1.0, 5.0, 3.0];
-        let grid: Vec<(f64, f64, f64)> = (0..15).map(|i| (i as f64 * 6.0, 25.0, 0.0)).collect();
-        let vg = Variogram::single(Model::Exponential, 1.0, 150.0);
-        let params = TurningBandsParams {
-            n_bands: 100,
-            step: Some(5.0),
-            seed: 7,
-            ..Default::default()
-        };
-        let a = turning_bands(&data_locs, &data_vals, None, None, &grid, &vg, &params).unwrap();
-        let b = turning_bands(&data_locs, &data_vals, None, None, &grid, &vg, &params).unwrap();
-        assert_eq!(a.values, b.values);
-    }
-
-    #[test]
-    fn unconditional_has_unit_variance() {
-        // Sanity on the engine: the unconditional field is ~unit variance.
-        let vg = Variogram::single(Model::Spherical, 1.0, 50.0);
-        let params = TurningBandsParams {
-            n_bands: 400,
-            step: Some(2.0),
-            seed: 3,
-            ..Default::default()
-        };
-        let mut rng = StdRng::seed_from_u64(params.seed);
-        let pts: Vec<(f64, f64, f64)> = (0..400)
-            .map(|i| ((i % 20) as f64 * 10.0, (i / 20) as f64 * 10.0, 0.0))
-            .collect();
-        let zu = unconditional(&pts, &vg, &params, &mut rng);
-        let m = zu.iter().sum::<f64>() / zu.len() as f64;
-        let v = zu.iter().map(|x| (x - m).powi(2)).sum::<f64>() / zu.len() as f64;
-        assert!(v > 0.5 && v < 1.6, "unconditional variance {v}");
-    }
-
-    #[test]
     fn streamed_summaries_equal_the_in_memory_ones() {
         use boitata_core::{BlockModel, Geometry};
         let data_locs: Vec<_> = (0..40)

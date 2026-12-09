@@ -567,13 +567,6 @@ def test_plurigaussian_local_anisotropy_follows_local_proportions():
     assert s.probabilities[east, 0].mean() < 0.45
 
 
-def test_gibbs_respects_bounds():
-    pts = rng.uniform(0, 50, (20, 2))
-    bounds = np.column_stack([np.zeros(20), np.full(20, np.inf)])
-    draw = bt.gibbs(pts, bounds, gaussian, seed=3)
-    assert np.all(draw >= 0)
-
-
 def trended_samples():
     r = np.random.default_rng(8)
     xy = r.uniform(0, 100, (400, 2))

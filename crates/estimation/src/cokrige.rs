@@ -11,6 +11,7 @@
 //! - **Collocated cokriging** — a convenience that appends a secondary datum at
 //!   the target location before solving.
 
+use crate::coincident::close as close_points;
 use crate::error::{EstimError, Result};
 use crate::krige::Estimate;
 use nalgebra::{DMatrix, DVector};
@@ -41,6 +42,35 @@ pub enum CoKind {
     Ordinary,
 }
 
+/// Validate `collocated_means` for collocated cokriging.
+pub fn check_collocated_means(
+    has_collocated: bool,
+    kind: &CoKind,
+    collocated_means: Option<&[f64]>,
+    nvar: usize,
+) -> Result<()> {
+    match (has_collocated, kind, collocated_means) {
+        (true, CoKind::Ordinary, None) => Err(EstimError::InvalidParameters(
+            "collocated ordinary cokriging requires variable means for mean-shift standardization (pass collocated_means, or use Simple cokriging)".into(),
+        )),
+        (true, CoKind::Ordinary, Some(m)) => {
+            if m.len() != nvar || m.iter().any(|v| !v.is_finite()) {
+                return Err(EstimError::InvalidParameters(
+                    "collocated_means must have one finite mean per variable".into(),
+                ));
+            }
+            Ok(())
+        }
+        (false, _, Some(_)) => Err(EstimError::InvalidParameters(
+            "collocated_means is only valid with collocated data".into(),
+        )),
+        (_, CoKind::Simple { .. }, Some(_)) => Err(EstimError::InvalidParameters(
+            "collocated_means is only for ordinary cokriging; simple cokriging already carries means".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Cokrige `target_var` at `target` from multivariable `samples`.
 pub fn cokrige(
     target: &(f64, f64, f64),
@@ -48,6 +78,17 @@ pub fn cokrige(
     samples: &[CoSample],
     model: &Coregionalization,
     kind: &CoKind,
+) -> Result<Estimate> {
+    cokrige_inner(target, target_var, samples, model, kind, None)
+}
+
+fn cokrige_inner(
+    target: &(f64, f64, f64),
+    target_var: usize,
+    samples: &[CoSample],
+    model: &Coregionalization,
+    kind: &CoKind,
+    standardized_means: Option<&[f64]>,
 ) -> Result<Estimate> {
     let n = samples.len();
     if n == 0 {
@@ -62,6 +103,81 @@ pub fn cokrige(
         return Err(EstimError::InvalidParameters(
             "sample variable out of range".into(),
         ));
+    }
+
+    let same_datum = |a: &CoSample, b: &CoSample| {
+        if a.var != b.var {
+            return false;
+        }
+        let v = a.var;
+        if model.nugget[v][v] > 1e-9 * model.sill(v, v) {
+            model.lag(&a.loc, &b.loc) <= 0.0
+        } else {
+            close_points(&a.loc, &b.loc)
+        }
+    };
+    if samples
+        .iter()
+        .enumerate()
+        .any(|(i, s)| samples[..i].iter().any(|t| same_datum(s, t)))
+    {
+        let mut of = Vec::with_capacity(n);
+        let mut members: Vec<Vec<usize>> = Vec::new();
+        for (i, s) in samples.iter().enumerate() {
+            match members.iter().position(|m| same_datum(&samples[m[0]], s)) {
+                Some(c) => {
+                    of.push(c);
+                    members[c].push(i);
+                }
+                None => {
+                    of.push(members.len());
+                    members.push(vec![i]);
+                }
+            }
+        }
+        let merged: Vec<CoSample> = members
+            .iter()
+            .map(|m| {
+                let first = &samples[m[0]];
+                if m.len() == 1 {
+                    return first.clone();
+                }
+                let k = m.len() as f64;
+                let loc = if m.iter().all(|&i| samples[i].loc == first.loc) {
+                    first.loc
+                } else {
+                    (
+                        m.iter().map(|&i| samples[i].loc.0).sum::<f64>() / k,
+                        m.iter().map(|&i| samples[i].loc.1).sum::<f64>() / k,
+                        m.iter().map(|&i| samples[i].loc.2).sum::<f64>() / k,
+                    )
+                };
+                let value = m.iter().map(|&i| samples[i].value).sum::<f64>() / k;
+                CoSample::new(loc, first.var, value)
+            })
+            .collect();
+        let mut est = cokrige_inner(target, target_var, &merged, model, kind, standardized_means)?;
+        est.weights = of
+            .iter()
+            .map(|&c| est.weights[c] / members[c].len() as f64)
+            .collect();
+        est.value = match (kind, standardized_means) {
+            (CoKind::Simple { means }, _) => {
+                means[target_var]
+                    + (0..n)
+                        .map(|i| est.weights[i] * (samples[i].value - means[samples[i].var]))
+                        .sum::<f64>()
+            }
+            (CoKind::Ordinary, Some(means)) => {
+                let m_t = means[target_var];
+                (0..n)
+                    .map(|i| est.weights[i] * (samples[i].value - means[samples[i].var] + m_t))
+                    .sum()
+            }
+            (CoKind::Ordinary, None) => (0..n).map(|i| est.weights[i] * samples[i].value).sum(),
+        };
+        est.n_used = n;
+        return Ok(est);
     }
 
     let c_tt = model.sill(target_var, target_var);
@@ -110,6 +226,44 @@ pub fn cokrige(
             })
         }
         CoKind::Ordinary => {
+            if let Some(means) = standardized_means {
+                if !samples.iter().any(|s| s.var == target_var) {
+                    return Err(EstimError::InsufficientData(
+                        "no sample of the target variable".into(),
+                    ));
+                }
+                let dim = n + 1;
+                let mut a = DMatrix::<f64>::zeros(dim, dim);
+                let mut b = DVector::<f64>::zeros(dim);
+                for i in 0..n {
+                    for j in 0..n {
+                        a[(i, j)] = cov_dd(i, j);
+                    }
+                    a[(i, n)] = 1.0;
+                    a[(n, i)] = 1.0;
+                    b[i] = cov_dt(i);
+                }
+                b[n] = 1.0;
+                let x = a
+                    .lu()
+                    .solve(&b)
+                    .ok_or_else(|| EstimError::Singular("ordinary cokriging singular".into()))?;
+                let w: Vec<f64> = x.as_slice()[..n].to_vec();
+                let m_t = means[target_var];
+                let value: f64 = (0..n)
+                    .map(|i| w[i] * (samples[i].value - means[samples[i].var] + m_t))
+                    .sum();
+                let sum_wc: f64 = (0..n).map(|i| w[i] * b[i]).sum();
+                let mu = x[n];
+                return Ok(Estimate {
+                    value,
+                    variance: (c_tt - sum_wc - mu).max(0.0),
+                    n_used: n,
+                    weights: w,
+                    lagrange: f64::NAN,
+                    support_variance: f64::NAN,
+                });
+            }
             // One unbiasedness constraint per variable present in the neighborhood.
             let mut present: Vec<usize> = samples.iter().map(|s| s.var).collect();
             present.sort_unstable();
@@ -156,6 +310,13 @@ pub fn cokrige(
 
 /// Collocated cokriging: the secondary variable is known at the target. Appends
 /// the collocated datum(s) `(var, value)` at the target location, then cokriges.
+///
+/// Under [`CoKind::Ordinary`] with non-empty `collocated`, uses standardized
+/// collocated ordinary cokriging: `collocated_means` (one finite mean per
+/// variable) is required, secondary values enter shifted as
+/// `z - m_var + m_target`, and a single unbiasedness constraint (`Σw = 1`)
+/// covers all weights. When `collocated` is empty, delegates to [`cokrige`]
+/// with per-variable unbiasedness constraints.
 pub fn collocated_cokrige(
     target: &(f64, f64, f64),
     target_var: usize,
@@ -163,12 +324,17 @@ pub fn collocated_cokrige(
     collocated: &[(usize, f64)],
     model: &Coregionalization,
     kind: &CoKind,
+    collocated_means: Option<&[f64]>,
 ) -> Result<Estimate> {
+    check_collocated_means(!collocated.is_empty(), kind, collocated_means, model.nvar)?;
+    if collocated.is_empty() {
+        return cokrige(target, target_var, samples, model, kind);
+    }
     let mut all = samples.to_vec();
     for &(var, value) in collocated {
         all.push(CoSample::new(*target, var, value));
     }
-    cokrige(target, target_var, &all, model, kind)
+    cokrige_inner(target, target_var, &all, model, kind, collocated_means)
 }
 
 /// Collocated simple cokriging of zero-mean scores under a Markov model, the
@@ -232,7 +398,8 @@ mod tests {
             means: vec![0.0, 0.0],
         };
         for target in [(6.0, 4.0, 0.0), (40.0, 40.0, 0.0)] {
-            let want = collocated_cokrige(&target, 0, &co, &[(1, -1.1)], &model, &simple).unwrap();
+            let want =
+                collocated_cokrige(&target, 0, &co, &[(1, -1.1)], &model, &simple, None).unwrap();
             let sk = crate::krige(crate::Kind::Simple { mean: 0.0 }, &target, &plain, &vg).unwrap();
             let (mean, variance) = markov_collocated(sk.value, sk.variance, sill, rho, -1.1);
             assert!(
@@ -384,7 +551,7 @@ mod tests {
             means: vec![1.5, 1.5],
         };
         let plain = cokrige(&t, 0, &samples, &model, &means).unwrap();
-        let colo = collocated_cokrige(&t, 0, &samples, &[(1, 4.0)], &model, &means).unwrap();
+        let colo = collocated_cokrige(&t, 0, &samples, &[(1, 4.0)], &model, &means, None).unwrap();
         // The high collocated secondary should raise the estimate.
         assert!(
             colo.value > plain.value + 1e-6,
@@ -393,5 +560,79 @@ mod tests {
             plain.value
         );
         assert_eq!(colo.n_used, samples.len() + 1);
+    }
+
+    #[test]
+    fn collocated_ordinary_standardized_unbiased_and_coincident() {
+        let model = biv_model(0.8);
+        let (m1, m2) = (1.5, 100.0);
+        let samples = vec![
+            CoSample::new((0.0, 0.0, 0.0), 0, m1),
+            CoSample::new((60.0, 0.0, 0.0), 0, m1),
+            CoSample::new((0.0, 60.0, 0.0), 0, m1),
+        ];
+        let t = (20.0, 20.0, 0.0);
+
+        // Missing means on collocated ordinary path is rejected (no silent default).
+        let err = collocated_cokrige(&t, 0, &samples, &[(1, m2)], &model, &CoKind::Ordinary, None)
+            .unwrap_err();
+        assert!(matches!(err, EstimError::InvalidParameters(_)), "{err:?}");
+
+        // Constant primary = m1 and constant secondary = m2 -> unbiased estimate == m1.
+        let plain = cokrige(&t, 0, &samples, &model, &CoKind::Ordinary).unwrap();
+        let colo = collocated_cokrige(
+            &t,
+            0,
+            &samples,
+            &[(1, m2)],
+            &model,
+            &CoKind::Ordinary,
+            Some(&[m1, m2]),
+        )
+        .unwrap();
+        assert!(
+            (colo.value - m1).abs() < 1e-12,
+            "biased: {} vs {m1}",
+            colo.value
+        );
+        assert!((colo.weights.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+        assert!(
+            colo.weights[3] > 0.1,
+            "secondary weight {}",
+            colo.weights[3]
+        );
+        assert!(colo.variance < plain.variance - 1e-3);
+
+        // A secondary deviation delta above m2 shifts the estimate by w_sec * delta.
+        let raised = collocated_cokrige(
+            &t,
+            0,
+            &samples,
+            &[(1, m2 + 4.0)],
+            &model,
+            &CoKind::Ordinary,
+            Some(&[m1, m2]),
+        )
+        .unwrap();
+        assert!((raised.value - (m1 + colo.weights[3] * 4.0)).abs() < 1e-12);
+
+        // Coincident same-variable samples merge cleanly and stay unbiased.
+        let mut with_dup = samples.clone();
+        with_dup.push(CoSample::new((0.0, 0.0, 0.0), 0, m1));
+        with_dup.push(CoSample::new(t, 1, m2));
+        let dup = collocated_cokrige(
+            &t,
+            0,
+            &with_dup,
+            &[(1, m2)],
+            &model,
+            &CoKind::Ordinary,
+            Some(&[m1, m2]),
+        )
+        .unwrap();
+        assert!((dup.value - m1).abs() < 1e-12);
+        assert!((dup.weights.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+        assert!((dup.weights[0] - dup.weights[3]).abs() < 1e-12);
+        assert!((dup.weights[4] - dup.weights[5]).abs() < 1e-12);
     }
 }

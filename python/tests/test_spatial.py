@@ -83,3 +83,21 @@ def test_topography_with_an_estimator():
     )
     assert t.grid.count[:2] == [20, 20]
     assert np.isfinite(t.grid["z"]).all() and np.isfinite(t.residuals).all()
+
+
+def test_topography_estimator_handles_duplicate_xy():
+    pts = terrain()
+    spike = np.array([[pts[7, 0], pts[7, 1], pts[7, 2] + 25.0]])
+    dup = np.vstack([pts[:20], spike, pts[20:], pts[10:11]])
+    with pytest.warns(UserWarning):
+        t = bt.topography(
+            dup,
+            cell=25.0,
+            estimator=bt.InverseDistance(bt.Search(100.0)),
+            clip=False,
+            extent=(0, 500, 0, 500),
+        )
+    assert len(t.residuals) == len(dup) and len(t.flagged) == len(dup)
+    assert t.flagged[20] and t.residuals[20] == pytest.approx(25.0, abs=3.0)
+    assert not t.flagged[7] and abs(t.residuals[7]) < 3.0
+    assert t.residuals[-1] == pytest.approx(t.residuals[10])

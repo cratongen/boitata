@@ -1532,6 +1532,13 @@ impl Estimator {
         };
         let (locs, values, keep) = fitted.store(py, coords, values, None, None, None, None)?;
         let samples = fitted.fitted()?;
+        let mut method = self.method.clone();
+        if let (Method::Block { rotation, .. }, Ok(model)) =
+            (&mut method, targets.cast::<PyBlockModel>())
+        {
+            *rotation = model.get().0.geometry().rotation;
+        }
+        let method = &method;
         let targets = leveled(targets, samples.iter().map(|s| s.loc))?;
         let search = fitted.passes()?;
         let vg = fitted.variogram.as_ref();
@@ -1545,8 +1552,8 @@ impl Estimator {
                         search,
                         vg,
                         |t, s| {
-                            let (n, _) = self.method.calibrated(search, t, s, vg, None);
-                            let mut w = self.method.weights(t, &s[..n], vg)?;
+                            let (n, _) = method.calibrated(search, t, s, vg, None);
+                            let mut w = method.weights(t, &s[..n], vg)?;
                             w.resize(s.len(), 0.0);
                             Ok(w)
                         },
@@ -1797,16 +1804,24 @@ impl Estimator {
         self.units.clone()
     }
 
-    /// Values of the fitted samples, after dropping shared locations.
+    /// Values the estimator predicts at the fitted samples, after dropping
+    /// shared locations: raw values, or `0`/`1` indicators for indicator kriging.
     #[getter]
     fn values<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let samples = self.fitted()?;
-        Ok(array1(py, samples.iter().map(|s| s.value).collect()).into_any())
+        let values = match self.method {
+            Method::Kriging(Kind::Indicator { threshold }) => samples
+                .iter()
+                .map(|s| f64::from(u8::from(s.value <= threshold)))
+                .collect(),
+            _ => samples.iter().map(|s| s.value).collect(),
+        };
+        Ok(array1(py, values).into_any())
     }
 
     /// Leave-one-out, or with `folds` k-fold, estimates and variances at the
     /// fitted samples, each in its own domain; folds keep holes whole (see
-    /// `k_fold_at`).
+    /// `k_fold_at`). Block kriging cross-validates at point support.
     #[pyo3(signature = (*, folds=None))]
     fn cross_validate<'py>(
         &self,
@@ -1824,12 +1839,15 @@ impl Estimator {
         let samples = self.fitted()?;
         let search = self.passes()?;
         let vg = self.variogram.as_ref();
+        let method = match self.method {
+            Method::Block { .. } => Method::Kriging(Kind::Ordinary),
+            _ => self.method.clone(),
+        };
         let passes = py
             .detach(|| {
                 by_pass(samples.len(), &search, |search, remaining| {
-                    let run = |t: &Point, s: &[Sample]| {
-                        self.method.estimate(search, t, s, vg).map(|u| u.0)
-                    };
+                    let run =
+                        |t: &Point, s: &[Sample]| method.estimate(search, t, s, vg).map(|u| u.0);
                     match folds {
                         None => Ok(leave_one_out_at(remaining, samples, search, vg, run)),
                         Some(k) => k_fold_at(k, remaining, samples, search, vg, run),

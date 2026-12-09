@@ -1852,3 +1852,19 @@ def test_two_d_samples_sit_on_a_two_d_block_model():
         np.testing.assert_allclose(r[:, node], np.tile(values, (2, 1)), atol=1e-9)
     deep = bt.BlockModel(origin=(0, 0, 0), size=(1, 1, 1), count=(20, 20, 2))
     assert not np.allclose(np.asarray(sk.predict(deep))[node], v)
+
+
+def test_spacing_study_existing_keeps_2d_levelling():
+    r = np.random.default_rng(7)
+    xy = np.vstack([[15.0, 15.0], r.uniform(0, 100, (30, 2))])
+    z = np.r_[10.0, r.normal(loc=5.0, scale=0.5, size=30)]
+    thick = bt.BlockModel((0, 0, 0), (10, 10, 50), (10, 10, 1))
+    vg = bt.Variogram([("spherical", 1.0, 30.0)])
+    sgs = bt.SGS(vg, bt.Search(radius=20.0, max_samples=12)).fit(xy, z)
+    study = bt.spacing_study(
+        sgs, thick, spacings=[40], truths=1, n=10, window=None, existing=True, composite_length=np.inf
+    )
+    node = thick.row_at([[15.0, 15.0, 25.0]])[0]
+    assert study["truth"][node] == pytest.approx(10.0, abs=1e-9)
+    assert study["mean"][node] == pytest.approx(10.0, abs=1e-9)
+    assert study["cv"][node] == pytest.approx(0.0, abs=1e-9)

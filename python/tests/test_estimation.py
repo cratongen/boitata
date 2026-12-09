@@ -1449,3 +1449,30 @@ def test_missing_hole_ids_count_as_their_own_hole(missing):
 def test_hole_ids_must_be_finite_labels():
     with pytest.raises(bt.InvalidInput, match="holes must be a 1-D sequence of labels"):
         bt.hole_distance(coords[:3], coords, np.full(len(coords), np.inf), 2)
+
+
+def test_indicator_kriging_cv_and_calibrate_compare_indicators():
+    grades = 100.0 + values * 10.0
+    threshold = float(np.median(grades))
+    indicators = (grades <= threshold).astype(float)
+    pts = bt.PointSet(coords, {"au": grades}).with_units({"au": "g/t"})
+    ik = bt.IndicatorKriging(model, search, threshold=threshold).fit(pts, "au")
+    cv = ik.cross_validate()
+    np.testing.assert_array_equal(cv.actual, indicators)
+    assert (cv.actual.unit, cv.estimate.unit) == ("ratio", "ratio")
+    assert abs(cv.mean_error) < 0.2 and cv.rmse < 0.6
+    table = bt.calibrate_search(ik, [search], blocks)
+    assert table["cv_rmse"][0] == pytest.approx(cv.rmse, rel=1e-12)
+    assert table["cv_mean_error"][0] == pytest.approx(cv.mean_error, rel=1e-12)
+    expected_bias = bt.global_bias(ik.predict(blocks), indicators)["relative"]
+    assert table["global_bias"][0] == pytest.approx(expected_bias, rel=1e-12)
+
+
+def test_block_kriging_cross_validate_uses_point_support():
+    bk = bt.BlockKriging(model, search, size=(20, 20), discretization=(4, 4, 1)).fit(coords, values)
+    ok = bt.OrdinaryKriging(model, search).fit(coords, values)
+    for folds in (None, 5):
+        a, b = bk.cross_validate(folds=folds), ok.cross_validate(folds=folds)
+        np.testing.assert_array_equal(a.actual, b.actual)
+        np.testing.assert_array_equal(a.estimate, b.estimate)
+        np.testing.assert_array_equal(a.variance, b.variance)

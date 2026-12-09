@@ -10,7 +10,7 @@ use variogram::Variogram;
 /// Euclidean distance (m) within which samples are one datum.
 pub(crate) const EPS: f64 = 1e-6;
 
-fn close(p: &(f64, f64, f64), q: &(f64, f64, f64)) -> bool {
+pub(crate) fn close(p: &(f64, f64, f64), q: &(f64, f64, f64)) -> bool {
     (p.0 - q.0).powi(2) + (p.1 - q.1).powi(2) + (p.2 - q.2).powi(2) <= EPS * EPS
 }
 
@@ -19,16 +19,27 @@ pub(crate) struct Clusters {
     of: Vec<usize>,
     /// Members of each cluster, in sample order.
     members: Vec<Vec<usize>>,
+    /// Within-cluster share of each sample (sums to 1 per cluster).
+    shares: Vec<f64>,
 }
 
 impl Clusters {
-    /// The clusters of `samples`, or `None` when no two coincide. Each sample
-    /// joins the first cluster whose first member is within [`EPS`].
-    pub(crate) fn find(samples: &[Sample]) -> Option<Self> {
+    /// The clusters of `samples`, or `None` when no two coincide. With a
+    /// nonzero nugget only exact duplicates share their nugget and merge; with
+    /// zero (or negligible) nugget samples within [`EPS`] merge.
+    pub(crate) fn find(samples: &[Sample], vg: &Variogram) -> Option<Self> {
+        let exact_only = vg.nugget > 1e-9 * vg.total_sill();
+        let same = |p: &(f64, f64, f64), q: &(f64, f64, f64)| {
+            if exact_only {
+                vg.lag(p, q) <= 0.0
+            } else {
+                close(p, q)
+            }
+        };
         let any = samples
             .iter()
             .enumerate()
-            .any(|(i, s)| samples[..i].iter().any(|t| close(&s.loc, &t.loc)));
+            .any(|(i, s)| samples[..i].iter().any(|t| same(&s.loc, &t.loc)));
         if !any {
             return None;
         }
@@ -37,7 +48,7 @@ impl Clusters {
         for (i, s) in samples.iter().enumerate() {
             match members
                 .iter()
-                .position(|m| close(&samples[m[0]].loc, &s.loc))
+                .position(|m| same(&samples[m[0]].loc, &s.loc))
             {
                 Some(c) => {
                     of.push(c);
@@ -49,14 +60,42 @@ impl Clusters {
                 }
             }
         }
-        Some(Self { of, members })
+        let mut shares = vec![0.0; samples.len()];
+        for m in &members {
+            if m.len() == 1 {
+                shares[m[0]] = 1.0;
+                continue;
+            }
+            let zeros = m
+                .iter()
+                .filter(|&&i| samples[i].error_variance <= 0.0)
+                .count();
+            if zeros > 0 {
+                let w = 1.0 / zeros as f64;
+                for &i in m {
+                    shares[i] = if samples[i].error_variance <= 0.0 {
+                        w
+                    } else {
+                        0.0
+                    };
+                }
+            } else {
+                let precision: f64 = m.iter().map(|&i| 1.0 / samples[i].error_variance).sum();
+                for &i in m {
+                    shares[i] = (1.0 / samples[i].error_variance) / precision;
+                }
+            }
+        }
+        Some(Self {
+            of,
+            members,
+            shares,
+        })
     }
 
-    /// One sample per cluster at its first member, with the mean value and
-    /// an error variance that makes its diagonal entry the variance of the
-    /// members' mean.
-    pub(crate) fn merge(&self, samples: &[Sample], vg: &Variogram) -> Vec<Sample> {
-        let c0 = vg.total_sill();
+    /// One sample per cluster with inverse-variance weighted value and error
+    /// variance (never negative).
+    pub(crate) fn merge(&self, samples: &[Sample]) -> Vec<Sample> {
         self.members
             .iter()
             .map(|m| {
@@ -64,46 +103,63 @@ impl Clusters {
                 if m.len() == 1 {
                     return first.clone();
                 }
-                let k = m.len() as f64;
-                let mut var = 0.0;
-                for &i in m {
-                    var += samples[i].error_variance;
-                    for &j in m {
-                        var += vg.cov_points(&samples[i].loc, &samples[j].loc);
+                let loc = if m.iter().all(|&i| samples[i].loc == first.loc) {
+                    first.loc
+                } else {
+                    let (mut x, mut y, mut z) = (0.0, 0.0, 0.0);
+                    for &i in m {
+                        let w = self.shares[i];
+                        x += w * samples[i].loc.0;
+                        y += w * samples[i].loc.1;
+                        z += w * samples[i].loc.2;
                     }
-                }
+                    (x, y, z)
+                };
+                let value = m.iter().map(|&i| self.shares[i] * samples[i].value).sum();
+                let error_variance = if m.iter().any(|&i| samples[i].error_variance <= 0.0) {
+                    0.0
+                } else {
+                    1.0 / m
+                        .iter()
+                        .map(|&i| 1.0 / samples[i].error_variance)
+                        .sum::<f64>()
+                };
                 Sample {
-                    value: m.iter().map(|&i| samples[i].value).sum::<f64>() / k,
-                    error_variance: var / (k * k) - c0,
+                    loc,
+                    value,
+                    error_variance,
                     ..first.clone()
                 }
             })
             .collect()
     }
 
-    /// The mean of `rows` over each cluster.
+    /// The weighted mean of `rows` over each cluster.
     pub(crate) fn rows(&self, rows: &[Vec<f64>]) -> Vec<Vec<f64>> {
         self.members
             .iter()
             .map(|m| {
-                let mut mean = rows[m[0]].clone();
-                for &i in &m[1..] {
-                    mean.iter_mut().zip(&rows[i]).for_each(|(a, b)| *a += b);
+                let mut mean = vec![0.0; rows[m[0]].len()];
+                for &i in m {
+                    let w = self.shares[i];
+                    mean.iter_mut()
+                        .zip(&rows[i])
+                        .for_each(|(a, &b)| *a += w * b);
                 }
-                mean.iter_mut().for_each(|a| *a /= m.len() as f64);
                 mean
             })
             .collect()
     }
 
     /// `e`, solved on the merged samples, back on the samples: each cluster's
-    /// weight shared equally among its members and the value recomputed from
-    /// those weights by `value`.
+    /// weight distributed by its within-cluster shares and the value recomputed
+    /// from those weights by `value`.
     pub(crate) fn spread(&self, mut e: Estimate, value: impl FnOnce(&[f64]) -> f64) -> Estimate {
         e.weights = self
             .of
             .iter()
-            .map(|&c| e.weights[c] / self.members[c].len() as f64)
+            .enumerate()
+            .map(|(i, &c)| e.weights[c] * self.shares[i])
             .collect();
         e.value = value(&e.weights);
         e.n_used = self.of.len();
@@ -253,5 +309,61 @@ mod tests {
         let e = krige(Kind::Indicator { threshold: 2.0 }, &at, &s, &vg).unwrap();
         assert!(close(e.value, 0.5), "{}", e.value);
         assert!(e.variance < 1e-9);
+    }
+
+    #[test]
+    fn near_coincident_nugget_and_unequal_error_variance() {
+        // Near-coincident samples with nonzero nugget obey Cauchy-Schwarz and
+        // are invariant to sample order.
+        let vg = Variogram {
+            nugget: 0.5,
+            ..Variogram::single(Model::Spherical, 0.5, 100.0)
+        };
+        let s0 = Sample::new((0.0, 0.0, 0.0), 10.0);
+        let s1 = Sample::new((1e-8, 0.0, 0.0), 20.0);
+        let fwd = krige(
+            Kind::Simple { mean: 0.0 },
+            &s0.loc,
+            &[s0.clone(), s1.clone()],
+            &vg,
+        )
+        .unwrap();
+        let rev = krige(Kind::Simple { mean: 0.0 }, &s0.loc, &[s1, s0.clone()], &vg).unwrap();
+        assert!(close(fwd.value, 10.0) && close(rev.value, 10.0));
+        assert!(close(fwd.weights[0], 1.0) && fwd.weights[1].abs() < 1e-12);
+        assert!(close(rev.weights[1], 1.0) && rev.weights[0].abs() < 1e-12);
+        assert!(fwd.variance < 1e-12 && rev.variance < 1e-12);
+        let raw_var = vg.total_sill()
+            - fwd.weights[0] * vg.cov_points(&(0.0, 0.0, 0.0), &s0.loc)
+            - fwd.weights[1] * vg.cov_points(&(1e-8, 0.0, 0.0), &s0.loc);
+        assert!(raw_var >= -1e-12, "raw variance {raw_var}");
+
+        // Coincident samples with unequal error_variance combine by inverse variance.
+        let others = pair_and_lattice(12, 0.0).split_off(2);
+        let t = (12.0, 11.0, 0.0);
+        let at = |value: f64, error_variance: f64| Sample {
+            error_variance,
+            ..Sample::new((10.0, 10.0, 0.0), value)
+        };
+        let pair: Vec<Sample> = [at(10.0, 0.1), at(20.0, 0.4)]
+            .into_iter()
+            .chain(others.clone())
+            .collect();
+        let merged: Vec<Sample> = std::iter::once(at(12.0, 0.08))
+            .chain(others.clone())
+            .collect();
+        let e_pair = krige(Kind::Ordinary, &t, &pair, &vg).unwrap();
+        let e_merged = krige(Kind::Ordinary, &t, &merged, &vg).unwrap();
+        assert!(close(e_pair.value, e_merged.value));
+        assert!(close(e_pair.variance, e_merged.variance));
+        assert!(close(e_pair.weights[0], 4.0 * e_pair.weights[1]));
+
+        // Exact measurement screens a noisy duplicate at the same location.
+        let exact_noisy: Vec<Sample> = [at(10.0, 0.0), at(20.0, 0.4)]
+            .into_iter()
+            .chain(others)
+            .collect();
+        let e_en = krige(Kind::Ordinary, &t, &exact_noisy, &vg).unwrap();
+        assert_eq!(e_en.weights[1], 0.0);
     }
 }

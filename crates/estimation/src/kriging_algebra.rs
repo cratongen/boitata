@@ -141,6 +141,12 @@ impl PolyBasis {
         })
     }
 
+    fn for_axes(coords: &[(f64, f64, f64)], axes: &[usize], degree: usize) -> Result<Self> {
+        let mut basis = Self::new(coords, degree)?;
+        basis.active = [axes.contains(&0), axes.contains(&1), axes.contains(&2)];
+        Ok(basis)
+    }
+
     /// `T` with `f(x)·β = g(x)·(Tβ)`, `f` the `world` monomials in world
     /// coordinates and `g` this basis. An inactive axis is constant here, so
     /// its monomials fold into those of the others.
@@ -234,12 +240,12 @@ pub fn krige_universal(
     if p == 0 {
         crate::krige::check_simple(Kind::Simple { mean: 0.0 }, vg)?;
     }
-    if let Some(c) = Clusters::find(samples) {
+    if let Some(c) = Clusters::find(samples, vg) {
         let merged = DriftSpec {
             data: c.rows(&drift.data),
             target: drift.target.clone(),
         };
-        let e = krige_universal(target, &c.merge(samples, vg), &merged, vg, mean)?;
+        let e = krige_universal(target, &c.merge(samples), &merged, vg, mean)?;
         return Ok(c.spread(e, |w| match (p, mean) {
             (0, Some(m)) => crate::krige::value(Kind::Simple { mean: m }, w, samples),
             _ => crate::krige::value(Kind::Ordinary, w, samples),
@@ -479,8 +485,8 @@ impl<'a> DualKriging<'a> {
         if samples.is_empty() {
             return Err(EstimError::InsufficientData("no samples".into()));
         }
-        let samples: Cow<'a, [Sample]> = match Clusters::find(samples) {
-            Some(c) => Cow::Owned(c.merge(samples, vg)),
+        let samples: Cow<'a, [Sample]> = match Clusters::find(samples, vg) {
+            Some(c) => Cow::Owned(c.merge(samples)),
             None => Cow::Borrowed(samples),
         };
         let n = samples.len();
@@ -556,9 +562,15 @@ pub fn krige_bayesian(
     }
     check_prior_values(prior_mean, prior_var)?;
     let b0 = DVector::from_row_slice(prior_mean);
-    let s0_inv =
-        DMatrix::from_diagonal(&DVector::from_fn(p, |l, _| 1.0 / prior_var[l].max(1e-300)));
-    bayesian(target, samples, drift, vg, &b0, &s0_inv)
+    let pos: Vec<usize> = (0..p).filter(|&l| prior_var[l] > 0.0).collect();
+    let prior_factor = DMatrix::from_fn(p, pos.len(), |i, j| {
+        if i == pos[j] {
+            prior_var[i].sqrt()
+        } else {
+            0.0
+        }
+    });
+    bayesian(target, samples, drift, vg, &b0, &prior_factor)
 }
 
 /// [`krige_bayesian`] with a polynomial drift of total `degree` and a prior
@@ -581,24 +593,21 @@ pub fn krige_bayesian_polynomial(
     let coords: Vec<(f64, f64, f64)> = samples.iter().map(|s| s.loc).collect();
     let prior_axes = check_bayesian_prior(&coords, degree, prior_mean.len(), prior_var.len())?;
     check_prior_values(prior_mean, prior_var)?;
-    let basis = PolyBasis::new(&coords, degree)?;
+    let basis = PolyBasis::for_axes(&coords, &prior_axes, degree)?;
     let t = basis.world_to_basis(&monomials(&prior_axes, degree));
     let b0 = &t * DVector::from_row_slice(prior_mean);
-    let var = DVector::from_fn(prior_var.len(), |l, _| prior_var[l].max(1e-300));
-    let s0 = &t * DMatrix::from_diagonal(&var) * t.transpose();
-    let d = s0.diagonal().map(f64::sqrt);
-    let correlation = DMatrix::from_fn(s0.nrows(), s0.ncols(), |i, j| s0[(i, j)] / (d[i] * d[j]));
-    let inverse = correlation
-        .try_inverse()
-        .ok_or_else(|| EstimError::Singular("Bayesian prior covariance singular".into()))?;
-    let s0_inv = DMatrix::from_fn(s0.nrows(), s0.ncols(), |i, j| {
-        inverse[(i, j)] / (d[i] * d[j])
+    let pos: Vec<usize> = (0..prior_var.len())
+        .filter(|&l| prior_var[l] > 0.0)
+        .collect();
+    let prior_factor = DMatrix::from_fn(t.nrows(), pos.len(), |i, j| {
+        let col = pos[j];
+        t[(i, col)] * prior_var[col].sqrt()
     });
     let drift = DriftSpec {
         data: coords.iter().map(|c| basis.eval(c)).collect(),
         target: basis.eval(target),
     };
-    bayesian(target, samples, &drift, vg, &b0, &s0_inv)
+    bayesian(target, samples, &drift, vg, &b0, &prior_factor)
 }
 
 /// The axes of a prior of `n_mean` means and `n_var` variances at `degree`,
@@ -646,29 +655,29 @@ pub fn check_prior_values(prior_mean: &[f64], prior_var: &[f64]) -> Result<()> {
     Ok(())
 }
 
-/// The posterior of `β` from its prior mean `b0` and precision `s0_inv` in
-/// the basis of `drift`, and the estimate from it.
+/// Bayesian kriging from prior mean `b0` and prior covariance factor `prior_factor`
+/// (`S₀ = L Lᵀ`, where `L` may be rank-deficient or empty when some/all prior
+/// variances are zero).
 fn bayesian(
     target: &(f64, f64, f64),
     samples: &[Sample],
     drift: &DriftSpec,
     vg: &Variogram,
     b0: &DVector<f64>,
-    s0_inv: &DMatrix<f64>,
+    prior_factor: &DMatrix<f64>,
 ) -> Result<Estimate> {
-    if let Some(c) = Clusters::find(samples) {
+    if let Some(c) = Clusters::find(samples, vg) {
         let merged = DriftSpec {
             data: c.rows(&drift.data),
             target: drift.target.clone(),
         };
-        let e = bayesian(target, &c.merge(samples, vg), &merged, vg, b0, s0_inv)?;
+        let e = bayesian(target, &c.merge(samples), &merged, vg, b0, prior_factor)?;
         let value = e.value;
         return Ok(c.spread(e, |_| value));
     }
     let n = samples.len();
     let p = drift.p();
 
-    // Covariance C (n×n) and drift F (n×p).
     let mut c = DMatrix::<f64>::zeros(n, n);
     let mut cvec = DVector::<f64>::zeros(n);
     let f = DMatrix::from_fn(n, p, |i, l| drift.data[i][l]);
@@ -682,44 +691,102 @@ fn bayesian(
     }
     let f0 = DVector::from_row_slice(&drift.target);
 
-    let c_lu = c.clone().lu();
-    let c_inv = c_lu
-        .try_inverse()
+    let chol = c
+        .cholesky()
         .ok_or_else(|| EstimError::Singular("Bayesian C not invertible".into()))?;
-
-    // Posterior of β: precision = S₀⁻¹ + Fᵀ C⁻¹ F ; mean solves
-    // precision·β̂ = S₀⁻¹ β₀ + Fᵀ C⁻¹ z.
-    let ftci = f.transpose() * &c_inv;
-    let precision = s0_inv + &ftci * &f;
-    let rhs = s0_inv * b0 + &ftci * &z;
-    let prec_lu = precision.clone().lu();
-    let beta = prec_lu
-        .solve(&rhs)
-        .ok_or_else(|| EstimError::Singular("Bayesian posterior singular".into()))?;
-
-    // Estimate: drift mean at target + SK of residuals z − Fβ̂.
-    let resid = &z - &f * &beta;
-    let lambda = c_lu
-        .solve(&cvec)
+    let l_c = chol.l();
+    let y0 = l_c
+        .solve_lower_triangular(&cvec)
         .ok_or_else(|| EstimError::Singular("Bayesian residual solve failed".into()))?;
-    let drift_mean: f64 = f0.dot(&beta);
-    let value = drift_mean + lambda.dot(&resid);
+    let lambda = chol.solve(&cvec);
+    let sk_var = vg.total_sill() - y0.norm_squared();
+    let prior_resid = &z - &f * b0;
 
-    // Variance: SK variance + drift-uncertainty term (f₀ − Fᵀλ)ᵀ Σ_β (f₀ − Fᵀλ).
-    let sig_beta = precision
-        .lu()
-        .try_inverse()
-        .ok_or_else(|| EstimError::Singular("posterior covariance singular".into()))?;
-    let sk_var = vg.total_sill() - cvec.dot(&lambda);
+    if prior_factor.ncols() == 0 {
+        let value = f0.dot(b0) + lambda.dot(&prior_resid);
+        return Ok(Estimate {
+            value,
+            variance: sk_var.max(0.0),
+            n_used: n,
+            weights: lambda.as_slice().to_vec(),
+            lagrange: f64::NAN,
+            support_variance: f64::NAN,
+        });
+    }
+
+    // Factor S₀ = U Σ² Uᵀ via thin SVD of L, then solve via QR of [H U D₁; D₂]
+    // where H = L_C⁻¹ F, D₁ = diag(σ / max(1, σ)), D₂ = diag(1 / max(1, σ)).
+    // This avoids inverting S₀ and never squares the condition number of L.
+    let svd = prior_factor.clone().svd(true, false);
+    let u_mat = svd
+        .u
+        .ok_or_else(|| EstimError::Singular("Bayesian prior SVD failed".into()))?;
+    let keep: Vec<usize> = (0..svd.singular_values.len())
+        .filter(|&j| svd.singular_values[j] > 0.0)
+        .collect();
+    if keep.is_empty() {
+        let value = f0.dot(b0) + lambda.dot(&prior_resid);
+        return Ok(Estimate {
+            value,
+            variance: sk_var.max(0.0),
+            n_used: n,
+            weights: lambda.as_slice().to_vec(),
+            lagrange: f64::NAN,
+            support_variance: f64::NAN,
+        });
+    }
+    let r = keep.len();
+    let u_r = DMatrix::from_fn(p, r, |i, j| u_mat[(i, keep[j])]);
+    let d1: Vec<f64> = keep
+        .iter()
+        .map(|&j| {
+            let s = svd.singular_values[j];
+            s / s.max(1.0)
+        })
+        .collect();
+    let d2: Vec<f64> = keep
+        .iter()
+        .map(|&j| 1.0 / svd.singular_values[j].max(1.0))
+        .collect();
+
+    let h = l_c
+        .solve_lower_triangular(&f)
+        .ok_or_else(|| EstimError::Singular("Bayesian C not invertible".into()))?;
+    let hu = &h * &u_r;
+    let tilde_b = DMatrix::from_fn(n + r, r, |i, j| {
+        if i < n {
+            hu[(i, j)] * d1[j]
+        } else if i - n == j {
+            d2[j]
+        } else {
+            0.0
+        }
+    });
+    let r_qr = tilde_b.qr().r();
     let g = &f0 - f.transpose() * &lambda;
-    let drift_var = (g.transpose() * &sig_beta * &g)[(0, 0)];
+    let rhs = DVector::from_fn(r, |j, _| d1[j] * u_r.column(j).dot(&g));
+    let v = r_qr
+        .transpose()
+        .solve_lower_triangular(&rhs)
+        .ok_or_else(|| EstimError::Singular("Bayesian posterior singular".into()))?;
+    let u_tilde = r_qr
+        .solve_upper_triangular(&v)
+        .ok_or_else(|| EstimError::Singular("Bayesian posterior singular".into()))?;
+    let drift_var = v.norm_squared();
+    let delta = &u_r * DVector::from_fn(r, |j, _| d1[j] * u_tilde[j]);
+    let c_inv_f_delta = l_c
+        .transpose()
+        .solve_upper_triangular(&(&h * &delta))
+        .ok_or_else(|| EstimError::Singular("Bayesian weights solve failed".into()))?;
+    let weights = &lambda + &c_inv_f_delta;
+    let value = f0.dot(b0) + weights.dot(&prior_resid);
     let variance = (sk_var + drift_var).max(0.0);
 
     Ok(Estimate {
         value,
         variance,
         n_used: n,
-        weights: lambda.as_slice().to_vec(),
+        weights: weights.as_slice().to_vec(),
         lagrange: f64::NAN,
         support_variance: f64::NAN,
     })
@@ -747,14 +814,8 @@ pub fn krige_factorial(
     if n == 0 {
         return Err(EstimError::InsufficientData("no samples".into()));
     }
-    if let Some(c) = Clusters::find(samples) {
-        let e = krige_factorial(
-            target,
-            &c.merge(samples, vg),
-            vg,
-            keep_nugget,
-            keep_structures,
-        )?;
+    if let Some(c) = Clusters::find(samples, vg) {
+        let e = krige_factorial(target, &c.merge(samples), vg, keep_nugget, keep_structures)?;
         return Ok(c.spread(e, |w| crate::krige::value(Kind::Ordinary, w, samples)));
     }
     let dim = n + 1;
@@ -1259,5 +1320,83 @@ mod tests {
         assert!(krige_factorial(&t, &s, &vg, false, &[]).is_err());
         assert!(krige_factorial(&t, &s, &vg, false, &[0]).is_ok());
         assert!(krige_factorial(&t, &s, &vg, true, &[]).is_ok());
+    }
+
+    #[test]
+    fn bayesian_weights_zero_prior_variance_and_inactive_axis() {
+        let vg = Variogram::single(Model::Spherical, 1.0, 100.0);
+        let d = data();
+        let t = (20.0, 30.0, 0.0);
+
+        // 1. Returned weights converge to OK weights (not SK weights) as S0 -> inf.
+        let ok = krige_ordinary(&t, &d, &vg).unwrap();
+        let flat = krige_bayesian_polynomial(&t, &d, 0, &vg, &[0.0], &[1e12]).unwrap();
+        for (wb, wo) in flat.weights.iter().zip(&ok.weights) {
+            assert!((wb - wo).abs() < 1e-6, "weight {wb} vs ok {wo}");
+        }
+        assert!((flat.negative_weight_sum() - ok.negative_weight_sum()).abs() < 1e-6);
+
+        // 2. Partial prior_var == 0 at nonzero coordinates does not become singular.
+        let shifted: Vec<Sample> = d
+            .iter()
+            .map(|s| Sample::new((s.loc.0 + 100.0, s.loc.1 + 200.0, 0.0), s.value))
+            .collect();
+        let st = (120.0, 230.0, 0.0);
+        let fixed_intercept =
+            krige_bayesian_polynomial(&st, &shifted, 1, &vg, &[1.0, 0.0, 0.0], &[0.0, 1.0, 1.0])
+                .unwrap();
+        let tiny_intercept =
+            krige_bayesian_polynomial(&st, &shifted, 1, &vg, &[1.0, 0.0, 0.0], &[1e-12, 1.0, 1.0])
+                .unwrap();
+        assert!((fixed_intercept.value - tiny_intercept.value).abs() < 1e-6);
+        assert!((fixed_intercept.variance - tiny_intercept.variance).abs() < 1e-6);
+        let fixed_all =
+            krige_bayesian_polynomial(&st, &shifted, 1, &vg, &[1.0, 0.01, -0.02], &[0.0, 0.0, 0.0])
+                .unwrap();
+        assert!(fixed_all.value.is_finite() && fixed_all.variance >= 0.0);
+
+        // 3. Inactive z axis (all data at z = 0) still honors a 3D prior along z.
+        let at_plane = krige_bayesian_polynomial(
+            &(20.0, 30.0, 0.0),
+            &d,
+            1,
+            &vg,
+            &[0.0, 0.0, 0.0, 2.0],
+            &[1.0, 1.0, 1.0, 0.5],
+        )
+        .unwrap();
+        let above = krige_bayesian_polynomial(
+            &(20.0, 30.0, 10.0),
+            &d,
+            1,
+            &vg,
+            &[0.0, 0.0, 0.0, 2.0],
+            &[1.0, 1.0, 1.0, 0.5],
+        )
+        .unwrap();
+        // Same xy, z_0 = 10 far from data in z=0? Note cov changes with z_0=10,
+        // so compare against prior_mean_z = 0 and prior_var_z = 0 at the same target.
+        let no_z = krige_bayesian_polynomial(
+            &(20.0, 30.0, 10.0),
+            &d,
+            1,
+            &vg,
+            &[0.0, 0.0, 0.0, 0.0],
+            &[1.0, 1.0, 1.0, 0.0],
+        )
+        .unwrap();
+        assert!(
+            ((above.value - no_z.value) - 20.0).abs() < 1e-9,
+            "z prior mean shift: {} vs {}",
+            above.value,
+            no_z.value
+        );
+        assert!(
+            ((above.variance - no_z.variance) - 50.0).abs() < 1e-9,
+            "z prior variance: {} vs {}",
+            above.variance,
+            no_z.variance
+        );
+        assert!(at_plane.value.is_finite());
     }
 }

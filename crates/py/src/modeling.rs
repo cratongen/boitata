@@ -41,7 +41,8 @@ impl Fitted {
 ///     Radial basis functions, dual kriging with derivative data, or a sparse
 ///     variational Gaussian process.
 /// kernel : {"biharmonic", "triharmonic", "thin-plate"}
-///     RBF kernel; planes and lineations need triharmonic.
+///     Radial kernel φ(r) = -r, r³ or r² ln r. Planes and lineations need
+///     the triharmonic.
 /// variogram : Variogram, optional
 ///     Required by ``engine="kriging"``.
 /// degree : int

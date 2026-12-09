@@ -47,8 +47,8 @@ use crate::error::{ModelError, Result};
 /// are left out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kernel {
-    /// `φ(r) = r` — the "linear" kernel; the standard first choice for ore-body
-    /// boundaries because it extrapolates flat rather than blowing up.
+    /// `φ(r) = -r` — the linear kernel. `-r` is conditionally positive definite
+    /// of order 1; `+r` is not, and a positive ridge on it amplifies spikes.
     Biharmonic,
     /// `φ(r) = r³` — smoother, follows trends further from the data. The only
     /// one of the three that admits derivative data; see
@@ -61,7 +61,7 @@ pub enum Kernel {
 impl Kernel {
     pub fn phi(self, r: f64) -> f64 {
         match self {
-            Kernel::Biharmonic => r,
+            Kernel::Biharmonic => -r,
             Kernel::Triharmonic => r * r * r,
             Kernel::ThinPlate => {
                 if r <= 0.0 {
@@ -76,7 +76,7 @@ impl Kernel {
     /// `φ'(r)`.
     pub fn dphi(self, r: f64) -> f64 {
         match self {
-            Kernel::Biharmonic => 1.0,
+            Kernel::Biharmonic => -1.0,
             Kernel::Triharmonic => 3.0 * r * r,
             Kernel::ThinPlate => {
                 if r <= 0.0 {
@@ -129,7 +129,7 @@ impl Kernel {
     ///
     /// `None` when the value at `d = 0` would be infinite, which is the case
     /// for every kernel except the triharmonic. That is not an evaluation
-    /// nuisance: a field drawn from a `φ(r) = r` kernel is continuous but
+    /// nuisance: a field drawn from a `φ(r) = -r` kernel is continuous but
     /// nowhere differentiable, so its gradient covariance genuinely does not
     /// exist at zero separation. See [`Kernel::supports_derivatives`].
     pub fn hessian(self, d: &[f64; 3], r: f64) -> Option<Matrix3<f64>> {
@@ -348,7 +348,7 @@ impl Rbf {
                  triharmonic (r³) kernel for dip and foliation constraints.",
                 spec.kernel.label(),
                 match spec.kernel {
-                    Kernel::Biharmonic => "r",
+                    Kernel::Biharmonic => "-r",
                     Kernel::ThinPlate => "r² ln r",
                     Kernel::Triharmonic => "r³",
                 }
@@ -727,6 +727,34 @@ mod tests {
         let residual = |r: &Rbf| (r.value(&pts[last]) - values[last]).abs();
         assert!(residual(&exact) < 1e-6);
         assert!(residual(&smooth) > residual(&exact));
+    }
+
+    /// x = (-1, 0, 1), y = (0, 1, 0), constant drift. With φ(r) = +r,
+    /// f(0) = (2-λ)/(2-3λ): singular at λ = 2/3 and -1 at λ = 1.
+    /// φ(r) = -r gives (2+λ)/(2+3λ), which falls toward the mean.
+    #[test]
+    fn biharmonic_ridge_shrinks_the_spike() {
+        let pts = [[-1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+        let values = [0.0, 1.0, 0.0];
+        let scale = value_scale(&values);
+        let at = |lambda: f64| {
+            Rbf::fit(
+                &pts,
+                &values,
+                &RbfSpec {
+                    kernel: Kernel::Biharmonic,
+                    drift_degree: 0,
+                    smoothing: lambda / scale,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .value(&[0.0, 0.0, 0.0])
+        };
+        let want = |lambda: f64| (2.0 + lambda) / (2.0 + 3.0 * lambda);
+        assert!((at(0.0) - 1.0).abs() < 1e-8);
+        assert!((at(2.0 / 3.0) - want(2.0 / 3.0)).abs() < 1e-8);
+        assert!((at(1.0) - 0.6).abs() < 1e-8);
     }
 
     #[test]

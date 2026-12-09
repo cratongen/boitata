@@ -156,7 +156,13 @@ def topography(points, *, cell, estimator=None, extent=None, clip=None, max_resi
         estimator.fit(coords[:, :2], coords[:, 2])
         z = np.asarray(estimator.predict(grid), dtype=float)
         cv = estimator.cross_validate()
-        residuals = cv.actual - cv.estimate
+        seen = {}
+        owner = np.fromiter(
+            (seen.setdefault((float(x) + 0.0, float(y) + 0.0), len(seen)) for x, y in coords[:, :2]),
+            dtype=int,
+            count=len(coords),
+        )
+        residuals = coords[:, 2] - np.asarray(cv.estimate, dtype=float)[owner]
     if clip is not None:
         z = np.where(clip.contains(plan), z, np.nan)
         centers = np.asarray(mesh.coords)[triangles].mean(axis=1)

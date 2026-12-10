@@ -1,10 +1,43 @@
 # Changelog
 
-## Unreleased
+## 0.7.2 - 2026-12-10
+
+### Features
+
+- produce and consume the __minetypes__ protocol
+- accept mesh protocol objects and deprecate mesh I/O for 0.8.0 (L04)
 
 ### Fixes
 
+- **polylines:** measure distance to open parts too
+- **plugin:** run every skill example and require each name in bt.__all__
 - **protocol:** carry a unit label boitatá does not know (such as `wt%`, `flag`, `pH`) through `from_minetypes` and back out of `__minetypes__` as written; only `convert_units` on that column raises, naming the column and the label
+- **variogram:** orient directional covariance/correlogram and make local variograms order-independent
+- **variogram:** correct LMC projection, power validation, anisotropy ratios and directional range caps
+- **estimation:** merge coincident samples consistently and return full Bayesian kriging weights
+- **estimation:** standardized collocated ordinary cokriging and robust LVA fields
+- **modeling:** use phi(r) = -r for the biharmonic RBF kernel so the ridge regularizes
+- **eda:** weight swath means by density so mean x tonnage = metal
+- **blocks:** invert unfold with Newton on the full Jacobian
+- **eda:** normalize spatial entropy by ln(distinct label count)
+- **estimation:** correct cross-validation, search copies and declustering in the Python wrappers
+- **spacing:** keep 2D levelling when spacing_study stacks existing data
+- **spatial:** align topography residuals on duplicate (x, y) points
+- **transforms:** average psi_n^2 rho^n over block pairs in the DGM change of support
+- **transforms:** weight bootstrap realization statistics by the declustering weights
+- **transforms:** apply weights throughout weighted PPMT
+- **transforms:** keep the Hermite monotone interval open on zero-inflated data
+- **transforms:** clamp out-of-range normal scores to the table edge and fix MG kriging cutoffs
+- **simulation:** condition multi-region PGS facies on their union and keep far-tail Gibbs draws inside (lo, hi]
+
+### Performance
+
+- **simulation:** share the pool between random-path realizations
+
+### Refactor
+
+- **variogram,transforms:** drop unused helpers and merge duplicate input/shape tests
+- **estimation,modeling,blocks,drillholes:** drop unused counters and merge duplicate tests
 
 ### Documentation
 
@@ -12,6 +45,21 @@
 - **docs:** installs from gstvschlz/boitata keep working until the owner archives that repository
 - **conda:** clear recipe-maintainers; the old entry was the personal login gstvschlz, so add a maintainer before a feedstock submission
 - **plugin:** describe the NumPy and Arrow handoff to wireframes, transiograms and segyrs, and match the shared-path notes to 0.7.1
+- **plugin:** teach agents to write fast boitatá code
+- **examples:** re-render pages whose output moved with the correctness fixes
+
+### Build
+
+- **simulation:** profile the benches with pprof on Unix only
+
+### CI
+
+- release and deploy docs from the cratongen repository only
+
+### Tests
+
+- **simulation:** merge duplicate seed and input tests, drop weaker duplicates and dead Quilting::patches
+- **python:** drop tests that re-check Rust numerics and merge bad-input cases
 
 ## 0.7.1 - 2026-11-14
 

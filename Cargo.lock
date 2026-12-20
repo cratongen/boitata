@@ -342,7 +342,7 @@ dependencies = [
 
 [[package]]
 name = "blocks"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -363,7 +363,7 @@ dependencies = [
 
 [[package]]
 name = "boitata-core"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "arrow-array",
  "arrow-cast",
@@ -379,7 +379,7 @@ dependencies = [
 
 [[package]]
 name = "boitata-gpu"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "boitata-core",
  "bytemuck",
@@ -390,7 +390,7 @@ dependencies = [
 
 [[package]]
 name = "boitata-io"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "arrow-array",
  "arrow-cast",
@@ -414,7 +414,7 @@ dependencies = [
 
 [[package]]
 name = "boitata-py"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "arrow-array",
  "arrow-cast",
@@ -597,7 +597,7 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
 name = "coda"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "thiserror 1.0.69",
 ]
@@ -808,7 +808,7 @@ dependencies = [
 
 [[package]]
 name = "drillholes"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "serde",
  "thiserror 1.0.69",
@@ -833,7 +833,7 @@ dependencies = [
 
 [[package]]
 name = "eda"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "boitata-core",
  "kiddo",
@@ -911,7 +911,7 @@ dependencies = [
 
 [[package]]
 name = "estimation"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -1511,7 +1511,7 @@ dependencies = [
 
 [[package]]
 name = "modeling"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "estimation",
  "kiddo",
@@ -2591,7 +2591,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "simulation"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -2880,7 +2880,7 @@ dependencies = [
 
 [[package]]
 name = "transforms"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -2957,7 +2957,7 @@ dependencies = [
 
 [[package]]
 name = "variogram"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "boitata-core",
  "criterion",

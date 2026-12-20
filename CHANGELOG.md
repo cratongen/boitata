@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.3 - 2026-12-20
+
+### Features
+
+- **gpu:** add wgpu backend for Turning Bands, SGS, SIS, and SNESIM
+- **gpu:** add wgpu acceleration for PGS, DSS, image quilting, and multivariate
+
 ## 0.7.2 - 2026-12-10
 
 ### Features

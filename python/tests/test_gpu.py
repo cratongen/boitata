@@ -156,3 +156,109 @@ def test_snesim_gpu_channel_connectivity_and_servo():
         f"expected elongated channels along Y: along={along:.1f}, across={across:.1f}"
     )
     assert abs(res.proportions[:, 1].mean() - 0.27) < 0.05
+
+
+@pytest.mark.skipif(not bt.gpu_available(), reason="no GPU compute adapter")
+def test_dss_gpu_honors_data_and_matches_cpu():
+    grid = bt.BlockModel((0.0, 0.0), (4.0, 4.0), (20, 20))
+    idx = np.arange(0, len(grid), 11)
+    coords = grid.coords[idx]
+    vals = np.exp(1.0 + 0.4 * np.sin(coords[:, 0] / 15.0))
+    vg = bt.Variogram([("spherical", 0.95, 25.0)], nugget=0.05)
+    search = bt.Search(radius=40.0, max_samples=16)
+
+    dss = bt.DSS(vg, search).fit(coords, vals)
+    g1 = dss.simulate(grid, n=32, seed=9, cutoffs=[2.5], keep=[0, 5], device="gpu")
+    g2 = dss.simulate(grid, n=32, seed=9, cutoffs=[2.5], keep=[0, 5], device="gpu")
+    cpu = dss.simulate(grid, n=32, seed=9, cutoffs=[2.5], device="cpu")
+    np.testing.assert_array_equal(g1.mean, g2.mean)
+    np.testing.assert_array_equal(g1.realizations, g2.realizations)
+    np.testing.assert_allclose(g1.realizations[:, idx], np.tile(vals, (2, 1)), atol=1e-4)
+    assert np.mean(np.abs(g1.mean - cpu.mean)) < 0.25
+
+
+@pytest.mark.skipif(not bt.gpu_available(), reason="no GPU compute adapter")
+def test_pgs_gpu_honors_data_zero_proportion_and_guards():
+    grid = bt.BlockModel((0.0, 0.0), (5.0, 5.0), (20, 20))
+    idx = np.arange(0, len(grid), 13)
+    coords = grid.coords[idx]
+    facies = (idx % 3).astype(int)
+    vg = bt.Variogram([("spherical", 0.95, 30.0)], nugget=0.05)
+
+    pgs = bt.Plurigaussian(vg, proportions=[0.35, 0.35, 0.30]).fit(coords, facies)
+    a = pgs.simulate(grid, n=32, seed=12, keep=[0, 7], device="gpu")
+    b = pgs.simulate(grid, n=32, seed=12, keep=[0, 7], device="gpu")
+    np.testing.assert_array_equal(a.probabilities, b.probabilities)
+    np.testing.assert_array_equal(a.realizations, b.realizations)
+    np.testing.assert_array_equal(a.realizations[:, idx], np.tile(facies, (2, 1)))
+    np.testing.assert_allclose(a.probabilities.sum(axis=1), 1.0, atol=1e-6)
+
+    # Zero-proportion facies must never appear on GPU.
+    facies_nz = np.where(facies == 0, 1, facies)
+    pgs_zero = bt.Plurigaussian(vg, proportions=[0.0, 0.5, 0.5]).fit(coords, facies_nz)
+    z = pgs_zero.simulate(grid, n=16, seed=3, keep=[0], device="gpu")
+    assert np.all(z.realizations[0] != 0)
+
+    # Multi-region facies cleanly rejected by device="gpu" and handled by device="auto".
+    regions = [
+        ([(-np.inf, 0.0), (-np.inf, 0.0)], 0),
+        ([(0.0, np.inf), (0.0, np.inf)], 0),
+        ([(-np.inf, 0.0), (0.0, np.inf)], 1),
+        ([(0.0, np.inf), (-np.inf, 0.0)], 1),
+    ]
+    pgs_multi = bt.Plurigaussian([vg, vg], regions=regions).fit(coords, (idx % 2).astype(int))
+    with pytest.raises(bt.InvalidInput, match="multi-region"):
+        pgs_multi.simulate(grid, n=4, seed=1, device="gpu")
+    auto_res = pgs_multi.simulate(grid, n=4, seed=1, device="auto")
+    assert auto_res.probabilities.shape == (len(grid), 2)
+
+    # Invalid memory raises InvalidInput even on GPU.
+    with pytest.raises(bt.InvalidInput, match="memory"):
+        pgs.simulate(grid, n=4, seed=1, memory=0, device="gpu")
+
+
+@pytest.mark.skipif(not bt.gpu_available(), reason="no GPU compute adapter")
+def test_multivariate_gpu_pca_maf_and_fallback():
+    rng = np.random.default_rng(19)
+    coords = rng.uniform(0.0, 100.0, size=(70, 3))
+    coords[:, 2] = 0.0
+    v0 = 2.0 + np.sin(coords[:, 0] / 20.0) + 0.4 * np.cos(coords[:, 1] / 25.0)
+    v1 = 10.0 + 2.5 * v0 + 0.15 * np.sin(coords[:, 0] * 0.3)
+    data = np.column_stack([v0, v1])
+    grid = bt.BlockModel((0.0, 0.0), (5.0, 5.0), (20, 20))
+    vg = bt.Variogram([("spherical", 0.95, 30.0)], nugget=0.05)
+    sims = [bt.TurningBands(vg, bands=200), bt.TurningBands(vg, bands=200)]
+
+    for transform in (bt.PCA(), bt.MAF(lag=25.0, tolerance=15.0)):
+        mv = bt.MultivariateSimulation(transform, sims).fit(coords, data)
+        a = mv.simulate(grid, n=24, seed=5, cutoffs=[2.0], keep=[0, 11], device="gpu")
+        b = mv.simulate(grid, n=24, seed=5, cutoffs=[2.0], keep=[0, 11], device="gpu")
+        assert len(a) == 2
+        np.testing.assert_array_equal(a[0].mean, b[0].mean)
+        np.testing.assert_array_equal(a[1].realizations, b[1].realizations)
+        corr = float(np.corrcoef(a[0].realizations[0], a[1].realizations[0])[0, 1])
+        assert corr > 0.8
+
+    # PPMT falls back to CPU under device="auto" and raises on device="gpu".
+    mv_ppmt = bt.MultivariateSimulation(bt.PPMT(), sims).fit(coords, data)
+    with pytest.raises(bt.InvalidInput, match="PCA and MAF"):
+        mv_ppmt.simulate(grid, n=4, seed=1, device="gpu")
+    auto_res = mv_ppmt.simulate(grid, n=4, seed=1, device="auto")
+    assert len(auto_res) == 2
+
+
+@pytest.mark.skipif(not bt.gpu_available(), reason="no GPU compute adapter")
+def test_image_quilting_gpu_honors_data_and_is_deterministic():
+    channels = {"shape": "channel", "code": 1, "proportion": 0.3, "width": 5.0, "azimuth": (80, 100)}
+    ti = bt.object_training_image(bt.BlockModel((0, 0), (1, 1), (48, 48)), [channels], seed=4)
+    grid = bt.BlockModel((0, 0), (1, 1), (32, 32))
+    rows = np.array([10, 150, 500])
+    coords = grid.coords[rows]
+    codes = ti["facies"][rows].astype(int)
+
+    iq = bt.ImageQuilting(ti, "facies", patch_size=12, overlap=4, n_best=5).fit(coords, codes)
+    a = iq.simulate(grid, n=8, seed=11, keep=[0, 3], device="gpu")
+    b = iq.simulate(grid, n=8, seed=11, keep=[0, 3], device="gpu")
+    np.testing.assert_array_equal(a.probabilities, b.probabilities)
+    np.testing.assert_array_equal(a.realizations, b.realizations)
+    np.testing.assert_array_equal(a.realizations[:, rows], np.tile(codes, (2, 1)))

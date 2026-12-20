@@ -43,8 +43,9 @@ pub use dss::{Dss, DssRealization, DssSecondary, SharedValues, dss_in};
 pub use error::{Result, SimError};
 pub use gibbs::{GibbsParams, gibbs};
 pub use gpu::{
-    Device, GpuInfo, SnesimGpuMode, default_device, gpu_available, gpu_info, set_default_device,
-    sgs_shared_gpu_summary, sis_shared_gpu_summary, turning_bands_gpu_summary,
+    Device, GpuInfo, SnesimGpuMode, default_device, gpu_available, gpu_info,
+    multivariate_gpu_summary, pgs_gpu_summary, set_default_device, sgs_shared_gpu_summary,
+    sis_shared_gpu_summary, turning_bands_gpu_summary,
 };
 pub use lattice::{Lattice, Template, default_levels, multigrid_path};
 pub use multivariate::{

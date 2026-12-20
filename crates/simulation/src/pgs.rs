@@ -94,7 +94,7 @@ impl TruncationRule {
 
     /// Per-field intervals a facies imposes: the bounding box over all regions
     /// mapping to that facies; unconstrained for an unknown facies.
-    fn facies_intervals(&self, facies: usize, fields: usize) -> Vec<(f64, f64)> {
+    pub(crate) fn facies_intervals(&self, facies: usize, fields: usize) -> Vec<(f64, f64)> {
         let mut out = vec![(f64::INFINITY, f64::NEG_INFINITY); fields];
         let mut found = false;
         for r in self.regions.iter().filter(|r| r.facies == facies) {

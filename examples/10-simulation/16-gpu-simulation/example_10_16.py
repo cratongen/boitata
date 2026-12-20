@@ -1,10 +1,10 @@
 """
 # GPU simulation
 
-Large ensembles of Turning Bands, shared-path SGS, shared-path SIS, and SNESIM can run on the GPU via `wgpu`
-(Vulkan, DX12, or Metal) by passing `device="gpu"` (or `device="auto"` to use a GPU when available). Realizations
-are generated in VRAM-sized batches and summarized directly on the GPU, avoiding host transfers unless realizations
-are requested with `keep`.
+Large ensembles of Turning Bands, shared-path SGS/SIS/DSS, SNESIM, Plurigaussian, Image Quilting, and linear
+Multivariate simulations (`PCA`/`MAF`) can run on the GPU via `wgpu` (Vulkan, DX12, or Metal) by passing
+`device="gpu"` (or `device="auto"` to use a GPU when available). Realizations are generated in VRAM-sized batches
+and summarized directly on the GPU, avoiding host transfers unless realizations are requested with `keep`.
 """
 
 # %% [hidden]
@@ -75,6 +75,21 @@ print(
     f"SNESIM ({device}, wave): 200 realizations in {dt:.3f} s ({200 / dt:.0f} real/s), "
     f"sand {sn_gpu.proportions[:, 1].mean():.1%}"
 )
+
+# %% [markdown]
+# ## Plurigaussian and DSS on GPU
+#
+# `Plurigaussian` batches the Gibbs sampler, turning-bands latent fields, and truncation-rule classification on the
+# GPU. `DSS` executes the shared-path lookup table in VRAM, while `ImageQuilting` accelerates patch cost maps with a
+# GPU 3D radix-2 FFT and `MultivariateSimulation` keeps `PCA`/`MAF` factors resident in VRAM.
+
+# %%
+pgs_idx = np.linspace(0, len(snesim_grid) - 1, 100, dtype=int)
+pgs = bt.Plurigaussian(vg, proportions=[0.73, 0.27]).fit(
+    snesim_grid.coords[pgs_idx], ti["facies"][pgs_idx].astype(int)
+)
+pgs_gpu = pgs.simulate(snesim_grid, n=100, seed=5, keep=[0], device=device)
+print(f"Plurigaussian ({device}): 100 realizations, sand {pgs_gpu.proportions[:, 1].mean():.1%}")
 
 # %%
 codes = ListedColormap(["white", "black"])

@@ -8,7 +8,15 @@
 pub mod accumulators;
 #[cfg(feature = "wgpu")]
 pub mod device;
+#[cfg(feature = "wgpu")]
+pub mod dss;
 pub mod error;
+#[cfg(feature = "wgpu")]
+pub mod multivariate;
+#[cfg(feature = "wgpu")]
+pub mod pgs;
+#[cfg(feature = "wgpu")]
+pub mod quilting;
 #[cfg(feature = "wgpu")]
 pub mod shared;
 #[cfg(feature = "wgpu")]

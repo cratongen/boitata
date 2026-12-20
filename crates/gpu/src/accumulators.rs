@@ -493,7 +493,8 @@ impl GpuCategoricalAccumulator {
         });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &bg, &[]);
-        pass.dispatch_workgroups(self.n_nodes.div_ceil(64) as u32, 1, 1);
+        let (wx, wy) = fold_workgroups(self.n_nodes.div_ceil(64));
+        pass.dispatch_workgroups(wx, wy, 1);
     }
 
     pub fn finish(self) -> Result<Vec<u32>> {

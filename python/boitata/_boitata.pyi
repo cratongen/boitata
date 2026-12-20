@@ -1319,6 +1319,7 @@ class DSS:
         path: Literal["shared", "random"] | None = None,
         batch: int | None = None,
         memory: float | None = None,
+        device: Literal["cpu", "gpu", "auto"] | None = None,
     ) -> SimulationSummary: ...
 
 class TurningBands:
@@ -1429,6 +1430,7 @@ class MultivariateSimulation:
         blocks: BlockModel | None = None,
         trend: Sequence[ArrayLike | Column | None] | None = None,
         memory: float | None = None,
+        device: Literal["cpu", "gpu", "auto"] | None = None,
     ) -> list[SimulationSummary]: ...
 
 class SIS:
@@ -1496,6 +1498,7 @@ class Plurigaussian:
         blocks: BlockModel | None = None,
         proportions: ArrayLike | Table | None = None,
         memory: float | None = None,
+        device: Literal["cpu", "gpu", "auto"] | None = None,
     ) -> CategoricalSummary: ...
 
 class SimulationSummary:
@@ -2675,6 +2678,7 @@ class ImageQuilting:
         soft: Sequence[Column] | ArrayLike | None = None,
         secondary: ArrayLike | Column | None = None,
         memory: float | None = None,
+        device: Literal["cpu", "gpu", "auto"] | None = None,
     ) -> CategoricalSummary | SimulationSummary: ...
 
 def gpu_available() -> bool: ...

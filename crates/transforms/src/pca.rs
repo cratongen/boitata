@@ -101,6 +101,17 @@ impl Linear {
             })
             .collect()
     }
+
+    fn back_affine(&self) -> (Vec<f64>, Vec<f64>) {
+        let d = self.mean.len();
+        let mut inv = Vec::with_capacity(d * d);
+        for r in 0..d {
+            for c in 0..d {
+                inv.push(self.inverse[(r, c)]);
+            }
+        }
+        (inv, self.mean.iter().copied().collect())
+    }
 }
 
 /// Principal component analysis.
@@ -155,6 +166,11 @@ impl Pca {
 
     pub fn back(&self, scores: &[Vec<f64>]) -> Vec<Vec<f64>> {
         self.map.back(scores)
+    }
+
+    /// Row-major inverse matrix (`d × d`) and mean vector (`d`) of `x = inverse · scores + mean`.
+    pub fn back_affine(&self) -> (Vec<f64>, Vec<f64>) {
+        self.map.back_affine()
     }
 }
 
@@ -242,6 +258,11 @@ impl Maf {
 
     pub fn back(&self, factors: &[Vec<f64>]) -> Vec<Vec<f64>> {
         self.map.back(factors)
+    }
+
+    /// Row-major inverse matrix (`d × d`) and mean vector (`d`) of `x = inverse · factors + mean`.
+    pub fn back_affine(&self) -> (Vec<f64>, Vec<f64>) {
+        self.map.back_affine()
     }
 }
 

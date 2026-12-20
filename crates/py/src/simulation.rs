@@ -1069,6 +1069,19 @@ fn leveled_lattice(
     })
 }
 
+/// Validated GPU VRAM budget (`0` = auto from GPU device limits).
+fn gpu_memory_budget(memory: Option<f64>) -> PyResult<u64> {
+    if let Some(m) = memory {
+        if !(m.is_finite() && m >= 1.0) {
+            return Err(invalid(format!(
+                "memory is {m}; give the bytes the run may take, a finite number of at least 1"
+            )));
+        }
+        return Ok(m.min(u64::MAX as f64) as u64);
+    }
+    Ok(0)
+}
+
 /// Bytes a run may take: `memory` when given, else 70 % of the memory
 /// available now.
 fn memory_budget(py: Python, memory: Option<f64>) -> PyResult<u64> {
@@ -2167,7 +2180,7 @@ impl Dss {
     /// UserWarning
     ///     With the fraction of nodes whose kriged mean and variance no draw
     ///     from the histogram reaches, drawn from the nearest reachable pair.
-    #[pyo3(signature = (targets, *, n=100, seed=0, cutoffs=None, quantiles=vec![], tolerances=vec![], keep=None, anisotropy=None, blocks=None, window=None, groups=None, trend=None, domains=None, domain_column=None, secondary=None, grade_tonnage_cutoffs=None, density=None, tonnage=None, categories=None, path=None, batch=None, memory=None))]
+    #[pyo3(signature = (targets, *, n=100, seed=0, cutoffs=None, quantiles=vec![], tolerances=vec![], keep=None, anisotropy=None, blocks=None, window=None, groups=None, trend=None, domains=None, domain_column=None, secondary=None, grade_tonnage_cutoffs=None, density=None, tonnage=None, categories=None, path=None, batch=None, memory=None, device=None))]
     #[allow(clippy::too_many_arguments)]
     fn simulate(
         &self,
@@ -2194,7 +2207,9 @@ impl Dss {
         path: Option<&str>,
         batch: Option<usize>,
         memory: Option<f64>,
+        device: Option<&str>,
     ) -> PyResult<SimulationSummary> {
+        let dev = resolve_device(device)?;
         let grade = self.unit.as_deref();
         let cutoffs = cutoffs
             .map(|c| crate::units::values(c, grade, "cutoffs"))
@@ -2281,8 +2296,52 @@ impl Dss {
             }
         };
         let rows = upscale.len(grid.len());
+        let gpu_mem = memory.map(|m| m as u64).unwrap_or(0);
         let budget = memory_budget(py, memory)?;
+        let gpu_why = match &lattice {
+            None => Some(
+                "random-path simulation (requires regular or masked BlockModel with shared path)",
+            ),
+            Some(_) => dss.gpu_unsupported(
+                &search,
+                &options,
+                local.is_some(),
+                secondary.is_some(),
+                !upscale.is_identity(),
+            ),
+        };
+        let use_gpu = match dev {
+            simulation::Device::Cpu => false,
+            simulation::Device::Gpu => {
+                if let Some(why) = gpu_why {
+                    return Err(invalid(format!(
+                        "device='gpu' does not yet support {why} for DSS; use device='cpu' or 'auto'"
+                    )));
+                }
+                true
+            }
+            simulation::Device::Auto => gpu_why.is_none() && simulation::gpu_available(),
+        };
         let summary = if let Some(lattice) = lattice {
+            let shared = simulation::SharedSgs {
+                lattice: &lattice,
+                search: &search,
+                levels: None,
+                seed,
+            };
+            if use_gpu {
+                return py
+                    .detach(|| dss.simulate_shared_gpu(&shared, n, &options, gpu_mem))
+                    .map(|s| {
+                        SimulationSummary(
+                            s,
+                            upscale.labels.clone(),
+                            self.unit.clone(),
+                            tonnes.clone(),
+                        )
+                    })
+                    .map_err(err);
+            }
             let size = simulation::in_flight(
                 options.bytes(rows, n),
                 grid.len() as u64 * 8 + 8 * rows as u64,
@@ -2290,12 +2349,6 @@ impl Dss {
                 n,
             )
             .map_err(err)?;
-            let shared = simulation::SharedSgs {
-                lattice: &lattice,
-                search: &search,
-                levels: None,
-                seed,
-            };
             py.detach(|| {
                 simulation::continuous_in_batches(
                     n,
@@ -3617,7 +3670,7 @@ impl Plurigaussian {
     /// Returns
     /// -------
     /// CategoricalSummary
-    #[pyo3(signature = (targets, *, n=100, seed=0, keep=None, anisotropy=None, blocks=None, proportions=None, memory=None))]
+    #[pyo3(signature = (targets, *, n=100, seed=0, keep=None, anisotropy=None, blocks=None, proportions=None, memory=None, device=None))]
     #[allow(clippy::too_many_arguments)]
     fn simulate(
         &self,
@@ -3630,7 +3683,9 @@ impl Plurigaussian {
         blocks: Option<PyRef<PyBlockModel>>,
         proportions: Option<&Bound<PyAny>>,
         memory: Option<f64>,
+        device: Option<&str>,
     ) -> PyResult<CategoricalSummary> {
+        let dev = resolve_device(device)?;
         let (locs, facies) = self.data.as_ref().ok_or_else(not_fitted)?;
         let grid = crate::estimation::leveled(targets, locs.iter().copied())?;
         let local = match (&self.local, proportions) {
@@ -3645,6 +3700,52 @@ impl Plurigaussian {
         let support = support(targets, &grid, blocks)?;
         let k = self.facies();
         let keep = keep_arg(keep)?;
+        let gpu_why = simulation::gpu::pgs_gpu_unsupported(
+            &self.variograms,
+            k,
+            &self.rule,
+            facies,
+            false,
+            anisotropy.is_some(),
+            local.is_some(),
+            support.is_some(),
+        );
+        let use_gpu = match dev {
+            simulation::Device::Cpu => false,
+            simulation::Device::Gpu => {
+                if let Some(why) = gpu_why {
+                    return Err(invalid(format!(
+                        "device='gpu' does not yet support {why} for Plurigaussian; use device='cpu' or 'auto'"
+                    )));
+                }
+                true
+            }
+            simulation::Device::Auto => gpu_why.is_none() && simulation::gpu_available(),
+        };
+        if use_gpu {
+            let gpu_mem = gpu_memory_budget(memory)?;
+            let params = PgsParams {
+                seed,
+                ..Default::default()
+            };
+            return py
+                .detach(|| {
+                    simulation::pgs_gpu_summary(
+                        locs,
+                        facies,
+                        &grid,
+                        &self.variograms,
+                        &self.rule,
+                        k,
+                        &params,
+                        n,
+                        &keep,
+                        gpu_mem,
+                    )
+                })
+                .map(CategoricalSummary)
+                .map_err(err);
+        }
         let rows = support.as_ref().map_or(grid.len(), BlockSupport::len);
         let latent = self.variograms.len() as u64;
         let in_flight = simulation::in_flight(
@@ -5180,7 +5281,7 @@ impl MultivariateSimulation {
     /// -------
     /// list of SimulationSummary
     ///     One per variable, in column order.
-    #[pyo3(signature = (targets, *, n=100, seed=0, cutoffs=vec![], quantiles=vec![], keep=None, anisotropy=None, blocks=None, trend=None, memory=None))]
+    #[pyo3(signature = (targets, *, n=100, seed=0, cutoffs=vec![], quantiles=vec![], keep=None, anisotropy=None, blocks=None, trend=None, memory=None, device=None))]
     #[allow(clippy::too_many_arguments)]
     fn simulate(
         &self,
@@ -5195,7 +5296,9 @@ impl MultivariateSimulation {
         blocks: Option<PyRef<PyBlockModel>>,
         trend: Option<&Bound<PyAny>>,
         memory: Option<f64>,
+        device: Option<&str>,
     ) -> PyResult<Vec<SimulationSummary>> {
+        let dev = resolve_device(device)?;
         let f = self.fitted.as_ref().ok_or_else(not_fitted)?;
         let grid = crate::estimation::leveled(targets, f.locs.iter().copied())?;
         let supplied = trend_columns(Some(targets), trend, grid.len(), self.factors.len())?;
@@ -5217,6 +5320,81 @@ impl MultivariateSimulation {
                 matches!(factor, Factor::Bands(_, params)
                     if f.imputed.is_none() || params.search.high_grade.is_none())
             });
+        let factor_vgs: Vec<&CoreVariogram> = self
+            .factors
+            .iter()
+            .map(|factor| match factor {
+                Factor::Bands(vg, _) | Factor::Sgs(vg, _) => vg,
+            })
+            .collect();
+        let has_high_grade_or_soft = self.factors.iter().any(|factor| match factor {
+            Factor::Bands(_, params) => {
+                params.search.high_grade.is_some() || params.search.soft.is_some()
+            }
+            Factor::Sgs(_, searches) => searches
+                .iter()
+                .any(|s| s.high_grade.is_some() || s.soft.is_some()),
+        });
+        let gpu_why = simulation::gpu::multivariate_gpu_unsupported(
+            &f.transform,
+            bands_only,
+            &factor_vgs,
+            has_high_grade_or_soft,
+            &options,
+            local.is_some(),
+            support.is_some(),
+            trend_at.is_some(),
+            f.imputed.is_some(),
+        );
+        let use_gpu = match dev {
+            simulation::Device::Cpu => false,
+            simulation::Device::Gpu => {
+                if let Some(why) = gpu_why {
+                    return Err(invalid(format!(
+                        "device='gpu' does not yet support {why} for MultivariateSimulation; use device='cpu' or 'auto'"
+                    )));
+                }
+                true
+            }
+            simulation::Device::Auto => gpu_why.is_none() && simulation::gpu_available(),
+        };
+        if use_gpu {
+            let gpu_mem = gpu_memory_budget(memory)?;
+            let specs: Vec<(&CoreVariogram, &TurningBandsParams)> = self
+                .factors
+                .iter()
+                .map(|factor| match factor {
+                    Factor::Bands(vg, params) => (vg, params.as_ref()),
+                    Factor::Sgs(..) => unreachable!("checked"),
+                })
+                .collect();
+            return py
+                .detach(|| {
+                    simulation::multivariate_gpu_summary(
+                        &f.locs,
+                        &f.columns,
+                        f.weights.as_deref(),
+                        f.holes.as_deref(),
+                        &grid,
+                        &specs,
+                        &f.transform,
+                        n,
+                        seed,
+                        &options,
+                        gpu_mem,
+                    )
+                })
+                .map(|s| {
+                    s.into_iter()
+                        .enumerate()
+                        .map(|(j, s)| {
+                            let unit = self.units.get(j).cloned().flatten();
+                            SimulationSummary(s, None, unit, None)
+                        })
+                        .collect()
+                })
+                .map_err(err);
+        }
         let p = self.factors.len();
         let budget = memory_budget(py, memory)?;
         let fixed = p as u64 * options.bytes(support.as_ref().map_or(grid.len(), |s| s.len()), n);
@@ -6492,12 +6670,16 @@ impl ImageQuilting {
     ///     and costs go by FFT when their buffers fit the rest; a run whose
     ///     single realization does not fit raises InvalidInput. The
     ///     realizations do not depend on it.
+    /// device : {"cpu", "gpu", "auto"}, optional
+    ///     Execution device (default: `default_device()`, initially ``"cpu"``).
+    ///     When ``"gpu"``, patch cost maps (direct scan and 3D FFT) run on GPU
+    ///     while seam cuts run on CPU.
     ///
     /// Returns
     /// -------
     /// CategoricalSummary or SimulationSummary
     ///     Categorical for a categorical training image, else continuous.
-    #[pyo3(signature = (targets, *, n=100, seed=0, keep=None, soft=None, secondary=None, memory=None))]
+    #[pyo3(signature = (targets, *, n=100, seed=0, keep=None, soft=None, secondary=None, memory=None, device=None))]
     #[allow(clippy::too_many_arguments)]
     fn simulate(
         &self,
@@ -6509,7 +6691,14 @@ impl ImageQuilting {
         soft: Option<&Bound<PyAny>>,
         secondary: Option<&Bound<PyAny>>,
         memory: Option<f64>,
+        device: Option<&str>,
     ) -> PyResult<Py<PyAny>> {
+        let dev = resolve_device(device)?;
+        let use_gpu = match dev {
+            simulation::Device::Cpu => false,
+            simulation::Device::Gpu => true,
+            simulation::Device::Auto => simulation::gpu_available(),
+        };
         let model = targets
             .cast::<PyBlockModel>()
             .map_err(|_| invalid("targets must be a BlockModel"))?
@@ -6576,6 +6765,9 @@ impl ImageQuilting {
                 }
                 if let Some((image, values)) = &secondary {
                     q = q.with_secondary(image, values)?;
+                }
+                if use_gpu {
+                    q = q.with_gpu()?;
                 }
                 Ok::<_, simulation::SimError>(q)
             })

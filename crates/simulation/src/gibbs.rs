@@ -53,6 +53,11 @@ impl GibbsSystem {
         Self::assemble(locs, vg, None)
     }
 
+    #[cfg(feature = "gpu")]
+    pub(crate) fn precision_f32(&self) -> Vec<f32> {
+        self.precision.iter().map(|&v| v as f32).collect()
+    }
+
     /// As [`Self::new`], with the covariance between sites `i` and `j` the
     /// average of the variogram covariances in `anisotropy[i]` and
     /// `anisotropy[j]`. The average is symmetric. It is the covariance locally

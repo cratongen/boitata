@@ -724,6 +724,229 @@ impl Dss<'_> {
             clamped: space.clamped.into_inner(),
         })
     }
+
+    /// Checks why shared-path GPU DSS cannot run for these options.
+    pub fn gpu_unsupported(
+        &self,
+        search: &[estimation::Search],
+        options: &crate::post::ContinuousOptions,
+        has_anisotropy: bool,
+        has_secondary: bool,
+        has_upscale: bool,
+    ) -> Option<&'static str> {
+        if let Some(why) = crate::shared::shared_unsupported(search, false) {
+            return Some(why);
+        }
+        if self.data_domains.is_some() {
+            return Some("domains");
+        }
+        if self.data_trend.is_some() {
+            return Some("trend conditioning");
+        }
+        if has_anisotropy {
+            return Some("local anisotropy");
+        }
+        if has_secondary {
+            return Some("collocated secondary variable");
+        }
+        if has_upscale {
+            return Some("block/panel upscaling");
+        }
+        if options.stores() {
+            return Some("quantiles or tolerances");
+        }
+        if options.tonnage.is_some() {
+            return Some("grade-tonnage curves");
+        }
+        None
+    }
+
+    /// Runs Shared-Path DSS on GPU with L1/L2-resident lookup table and on-GPU
+    /// continuous summary accumulation.
+    #[cfg(feature = "gpu")]
+    pub fn simulate_shared_gpu(
+        &self,
+        shared: &crate::shared::SharedSgs<'_>,
+        n: usize,
+        options: &crate::post::ContinuousOptions,
+        memory: u64,
+    ) -> Result<crate::post::ContinuousSummary> {
+        use boitata_gpu::GpuDevice;
+        use boitata_gpu::accumulators::DomainTable;
+        use boitata_gpu::dss::{GpuDssLookup, GpuDssSharedInput, run_dss_shared_gpu};
+        use boitata_gpu::shared::GpuSgsWave;
+        use transforms::normal::phi;
+
+        use crate::shared::{Context, datum_nodes, fallback, plan, waves};
+
+        if n == 0 {
+            return Err(SimError::InvalidParameters(
+                "need at least one realization".into(),
+            ));
+        }
+        if shared.search.is_empty() {
+            return Err(SimError::InvalidParameters(
+                "at least one search is required".into(),
+            ));
+        }
+        if let Some(why) = self.gpu_unsupported(shared.search, options, false, false, false) {
+            return Err(SimError::InvalidParameters(format!(
+                "GPU DSS does not yet support {why}"
+            )));
+        }
+        options.keep.validate(n)?;
+        let Some(d) = &self.domains[0] else {
+            return Err(SimError::InsufficientData(
+                "the values of domain 0 do not vary".into(),
+            ));
+        };
+        let dev = GpuDevice::global().map_err(|e| SimError::Gpu(e.to_string()))?;
+        let lattice = shared.lattice;
+        let n_nodes = lattice.len();
+        let holes = crate::holes(self.data_holes, self.data_locs.len())?;
+        let samples = crate::sgs::data(self.data_locs, self.data_vals, holes, None);
+        let trees: Vec<_> = shared
+            .search
+            .iter()
+            .map(|s| crate::sgs::tree(&samples, s, &d.vg, None))
+            .collect();
+        let templates = trees
+            .iter()
+            .zip(shared.search)
+            .map(|(t, s)| crate::lattice::Template::new(lattice, t.frame(), s.radius))
+            .collect::<Result<Vec<_>>>()?;
+        let top = shared
+            .levels
+            .unwrap_or_else(|| crate::lattice::default_levels(lattice, &templates[0]));
+        let on_datum = datum_nodes(lattice, self.data_locs, None);
+        let mut skip = vec![false; n_nodes];
+        for &(m, _) in &on_datum {
+            skip[m] = true;
+        }
+        let (path, rank) = crate::lattice::multigrid_path(lattice, top, shared.seed, &skip)?;
+        drop(skip);
+
+        let ctx = Context {
+            fallback: fallback(&samples, shared.search, &d.vg, None),
+            lattice,
+            samples,
+            scores: self.data_vals.iter().map(|v| v - d.mean).collect(),
+            trees,
+            templates,
+            search: shared.search,
+            vg: &d.vg,
+            node_domains: None,
+            rank,
+            marginal: d.vg.total_sill(),
+            local: None,
+        };
+        let plans: Vec<_> = path
+            .par_iter()
+            .map(|&m| plan(&ctx, m as usize))
+            .collect::<Result<_>>()?;
+        let wave_groups = if path.is_empty() {
+            Vec::new()
+        } else {
+            waves(&path, &ctx.rank, |t| plans[t].nodes.iter().map(|&(m, _)| m))
+        };
+        let gpu_waves: Vec<GpuSgsWave> = wave_groups
+            .into_iter()
+            .map(|group| {
+                let mut nodes = Vec::with_capacity(group.len());
+                let mut offsets = Vec::with_capacity(group.len() + 1);
+                let mut nbrs = Vec::new();
+                let mut weights = Vec::new();
+                let mut constants = Vec::with_capacity(group.len());
+                let mut variances = Vec::with_capacity(group.len());
+                offsets.push(0u32);
+                for t in group {
+                    nodes.push(path[t]);
+                    let p = &plans[t];
+                    for &(nbr, w) in &p.nodes {
+                        nbrs.push(nbr);
+                        weights.push(w as f32);
+                    }
+                    offsets.push(nbrs.len() as u32);
+                    constants.push(p.constant as f32);
+                    variances.push(p.variance as f32);
+                }
+                GpuSgsWave {
+                    nodes,
+                    offsets,
+                    nbrs,
+                    weights,
+                    constants,
+                    variances,
+                }
+            })
+            .collect();
+
+        let lookup = GpuDssLookup {
+            means: d.lookup.means.iter().map(|&v| v as f32).collect(),
+            variances: d.lookup.variances.iter().map(|&v| v as f32).collect(),
+        };
+        let tbl = d.transform.table();
+        let first = tbl.scores.first().copied().unwrap_or(0.0);
+        let last = tbl.scores.last().copied().unwrap_or(0.0);
+        let table = DomainTable {
+            scores: tbl.scores.iter().map(|&x| x as f32).collect(),
+            values: tbl.values.iter().map(|&x| x as f32).collect(),
+            tail_lo: tbl.tails.0 as f32,
+            tail_hi: tbl.tails.1 as f32,
+            phi_first: phi(first) as f32,
+            one_minus_phi_last: (1.0 - phi(last)) as f32,
+        };
+        let on_datum_gpu: Vec<(u32, f32)> = on_datum
+            .iter()
+            .map(|&(m, k)| (m as u32, self.data_vals[k] as f32))
+            .collect();
+        let kept_indices = options.keep.kept(n);
+        let input = GpuDssSharedInput {
+            n_nodes,
+            domain_mean: d.mean as f32,
+            waves: &gpu_waves,
+            lookup: &lookup,
+            table: &table,
+            on_datum: &on_datum_gpu,
+            n_realizations: n,
+            seed: shared.seed,
+            cutoffs: &options.cutoffs,
+            keep_indices: &kept_indices,
+            max_batch: 0,
+            memory_budget: memory,
+        };
+        let out = run_dss_shared_gpu(dev, &input).map_err(|e| SimError::Gpu(e.to_string()))?;
+        Ok(crate::post::ContinuousSummary {
+            n,
+            mean: out.summary.mean,
+            variance: out.summary.variance,
+            cutoffs: options.cutoffs.clone(),
+            probability_above: out.summary.probability_above,
+            mean_above: out.summary.mean_above,
+            quantiles: vec![],
+            quantile_values: vec![],
+            tolerances: vec![],
+            precision: vec![],
+            realization_mean: out.summary.realization_mean,
+            realization_above: out.summary.realization_above,
+            kept: kept_indices,
+            realizations: out.kept,
+            grade_tonnage: None,
+        })
+    }
+
+    #[cfg(not(feature = "gpu"))]
+    pub fn simulate_shared_gpu(
+        &self,
+        _shared: &crate::shared::SharedSgs<'_>,
+        _n: usize,
+        _options: &crate::post::ContinuousOptions,
+        _memory: u64,
+    ) -> Result<crate::post::ContinuousSummary> {
+        Err(SimError::Gpu(
+            "GPU support is not compiled in (enable the `gpu` feature)".into(),
+        ))
+    }
 }
 
 /// One DSS realization, with `domains` as in [`crate::sgs_in`]: [`Dss::new`]

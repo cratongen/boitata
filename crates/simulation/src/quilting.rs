@@ -24,7 +24,7 @@
 //! map sums every position in a fixed order, so a realization does not depend
 //! on the number of threads.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -431,6 +431,9 @@ pub struct Quilting {
     memory: u64,
     /// The FFT spectra, built by the first patch that needs them.
     spectra: OnceLock<CostFft>,
+    /// Optional GPU context for patch cost maps (direct + 3D FFT).
+    #[cfg(feature = "gpu")]
+    gpu: Option<Arc<boitata_gpu::quilting::GpuQuiltingContext>>,
 }
 
 impl Quilting {
@@ -521,7 +524,32 @@ impl Quilting {
             path: CostPath::Auto,
             memory: params.memory,
             spectra: OnceLock::new(),
+            #[cfg(feature = "gpu")]
+            gpu: None,
         })
+    }
+
+    /// Uploads the training image(s) to the default GPU and prepares 3D FFT
+    /// spectra so subsequent [`Quilting::simulate`] calls compute patch cost
+    /// maps on GPU. Call after [`Quilting::with_secondary`] when using a
+    /// secondary image.
+    #[cfg(feature = "gpu")]
+    pub fn with_gpu(mut self) -> Result<Self> {
+        let dev = boitata_gpu::GpuDevice::global().map_err(|e| SimError::Gpu(e.to_string()))?;
+        let mut images: Vec<(&[f32], bool)> = vec![(&self.image[..], self.categorical)];
+        if let Some(secondary) = &self.secondary {
+            images.push((&secondary.image[..], false));
+        }
+        let ctx = boitata_gpu::quilting::GpuQuiltingContext::new(
+            dev,
+            self.ti_dims,
+            self.patches.patch,
+            &images,
+            true,
+        )
+        .map_err(|e| SimError::Gpu(e.to_string()))?;
+        self.gpu = Some(Arc::new(ctx));
+        Ok(self)
     }
 
     /// Adds soft probabilities of a categorical training image: for each
@@ -784,6 +812,12 @@ impl Quilting {
             .iter()
             .map(|term| compared_cells(term, self.ti_dims, patch))
             .collect();
+        #[cfg(feature = "gpu")]
+        if let Some(ctx) = &self.gpu
+            && let Some(costs) = self.costs_gpu(ctx, terms, images, &compared)
+        {
+            return costs;
+        }
         let Some(fft) = self.fft(terms, images, &compared) else {
             return cost_map(self.ti_dims, patch, terms);
         };
@@ -808,6 +842,72 @@ impl Quilting {
                 false => f64::INFINITY,
             })
             .collect()
+    }
+
+    #[cfg(feature = "gpu")]
+    fn costs_gpu(
+        &self,
+        ctx: &boitata_gpu::quilting::GpuQuiltingContext,
+        terms: &[Term<'_>],
+        images: &[usize],
+        compared: &[Vec<(usize, f32, f64)>],
+    ) -> Option<Vec<f64>> {
+        let mut owned: Vec<(Vec<u32>, Vec<f32>, Vec<f32>)> = Vec::with_capacity(terms.len());
+        for cells in compared {
+            let mut offsets = Vec::with_capacity(cells.len());
+            let mut values = Vec::with_capacity(cells.len());
+            let mut weights = Vec::with_capacity(cells.len());
+            for &(off, val, w) in cells {
+                offsets.push(off as u32);
+                values.push(val);
+                weights.push(w as f32);
+            }
+            owned.push((offsets, values, weights));
+        }
+        let gpu_terms: Vec<boitata_gpu::quilting::GpuQuiltingTerm<'_>> = terms
+            .iter()
+            .zip(images)
+            .zip(&owned)
+            .map(|((term, &image_idx), (offsets, values, weights))| {
+                boitata_gpu::quilting::GpuQuiltingTerm {
+                    image_idx,
+                    categorical: term.categorical,
+                    inv_range: term.inv_range as f32,
+                    cmp_offsets: offsets,
+                    cmp_values: values,
+                    cmp_weights: weights,
+                }
+            })
+            .collect();
+        let (approx, used_fft) = ctx.cost_map_with_mode(&gpu_terms).ok()?;
+        if !used_fft {
+            return Some(approx.into_iter().map(f64::from).collect());
+        }
+        let mut valid: Vec<f64> = approx
+            .iter()
+            .zip(&self.valid)
+            .filter_map(|(&c, &v)| v.then_some(f64::from(c)))
+            .collect();
+        let nth = self.n_best.min(valid.len()) - 1;
+        let threshold = *valid.select_nth_unstable_by(nth, f64::total_cmp).1
+            + 2.0 * ctx.fft_error_bound(&gpu_terms);
+        let patch = self.patches.patch;
+        let positions: [usize; 3] = std::array::from_fn(|a| self.ti_dims[a] - patch[a] + 1);
+        let [nx, ny, _] = self.ti_dims;
+        Some(
+            (0..approx.len())
+                .into_par_iter()
+                .map(
+                    |p| match self.valid[p] && f64::from(approx[p]) <= threshold {
+                        true => {
+                            let [tx, ty, tz] = ijk_of(p, positions);
+                            cost_at(terms, compared, tx + nx * (ty + ny * tz))
+                        }
+                        false => f64::INFINITY,
+                    },
+                )
+                .collect(),
+        )
     }
 
     /// The FFT spectra, when this patch's costs go by FFT.

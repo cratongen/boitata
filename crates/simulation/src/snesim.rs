@@ -40,6 +40,11 @@ use tree::{SearchTree, TreeScratch};
 /// hard data are informed; the rest reads the level's lattice.
 const NEAR_SHARE: f64 = 0.5;
 
+/// Maximum nodes per wave in wave-parallel GPU SNESIM so the servosystem updates
+/// frequently while keeping the GPU saturated (`wave_len * batch` threads).
+#[cfg(feature = "gpu")]
+const SNESIM_GPU_WAVE_CAP: usize = 4_096;
+
 /// Most multigrid levels above the finest.
 const MAX_LEVELS: usize = 16;
 
@@ -357,6 +362,448 @@ impl Snesim {
                 realization_seed(seed, i as u64),
             )
         })
+    }
+
+    /// Checks why a categorical SNESIM call cannot run on GPU, if it cannot.
+    pub fn gpu_unsupported(&self) -> Option<&'static str> {
+        if self.is_continuous() {
+            return Some("continuous training images");
+        }
+        if self.n_categories() > 16 {
+            return Some("more than 16 categories");
+        }
+        if self.params.template_size > 64 {
+            return Some("template_size above 64");
+        }
+        None
+    }
+
+    /// High-throughput GPU SNESIM over `lattice` using wave-colored shared
+    /// multigrid paths (`n_paths` independent paths split across `n` realizations),
+    /// flat multi-class search trees on dense fine-grid waves, and bit-parallel
+    /// TI bitsets on wildcard/coarse waves.
+    #[cfg(feature = "gpu")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn simulate_gpu(
+        &self,
+        lattice: &Lattice,
+        data: Option<(&[(f64, f64, f64)], &[usize])>,
+        soft: Option<&[Option<Vec<f64>>]>,
+        local: SnesimLocal,
+        n: usize,
+        seed: u64,
+        keep: &Keep,
+        memory: u64,
+        mode: boitata_gpu::snesim::SnesimGpuMode,
+        n_paths: usize,
+    ) -> Result<CategoricalSummary> {
+        use boitata_gpu::GpuDevice;
+        use boitata_gpu::snesim::{
+            GpuSnesimInput, GpuSnesimTreeData, GpuSnesimWave, GpuTiData, SnesimGpuMode,
+            run_snesim_gpu,
+        };
+
+        if let Some(why) = self.gpu_unsupported() {
+            return Err(SimError::InvalidParameters(format!(
+                "GPU SNESIM does not yet support {why}"
+            )));
+        }
+        if n == 0 {
+            return Err(SimError::InvalidParameters(
+                "need at least one realization".into(),
+            ));
+        }
+        if n_paths == 0 {
+            return Err(SimError::InvalidParameters(
+                "n_paths must be at least 1".into(),
+            ));
+        }
+        keep.validate(n)?;
+
+        let dev = GpuDevice::global().map_err(|e| SimError::Gpu(e.to_string()))?;
+        let hard = self.snap(lattice, data)?;
+        let soft = soft.map(|rows| self.soft(lattice, rows)).transpose()?;
+        let (of_node, template_classes) = self.classes(lattice, local)?;
+        let k = self.n_categories();
+        let top = self.params.n_levels;
+        let n_nodes = lattice.len();
+
+        // On coarse levels (l > 0), nodes without nearby hard data see only the
+        // 2^l lattice offsets. A coarse-only search tree has zero leading fine
+        // wildcards and matches the full template identically on those nodes;
+        // coarse nodes near hard data use the bit-parallel TI bitset kernel.
+        let tree_templates: Vec<Vec<[i32; 3]>> = (0..=top)
+            .map(|l| {
+                if l == 0 {
+                    self.templates[0].clone()
+                } else {
+                    let step = 1i32 << l;
+                    let coarse: Vec<[i32; 3]> = self.templates[l]
+                        .iter()
+                        .copied()
+                        .filter(|d| d.iter().all(|&x| x % step == 0))
+                        .collect();
+                    if coarse.is_empty() {
+                        self.templates[l].clone()
+                    } else {
+                        coarse
+                    }
+                }
+            })
+            .collect();
+        let fine_offsets: Vec<Vec<[i32; 3]>> = (0..=top)
+            .map(|l| {
+                if l == 0 {
+                    Vec::new()
+                } else {
+                    let step = 1i32 << l;
+                    self.templates[l]
+                        .iter()
+                        .copied()
+                        .filter(|d| d.iter().any(|&x| x % step != 0))
+                        .collect()
+                }
+            })
+            .collect();
+
+        let cpu_trees: Vec<Vec<SearchTree>> = template_classes
+            .par_iter()
+            .map(|&(image, matrix)| {
+                let ti = &self.images[image];
+                let codes = ti.codes().unwrap_or_default();
+                (0..=top)
+                    .map(|l| {
+                        let offsets = image_offsets(&tree_templates[l], &matrix);
+                        SearchTree::build(codes, ti.dims(), k, &offsets)
+                    })
+                    .collect()
+            })
+            .collect();
+
+        let mut level_trees: Vec<Option<GpuSnesimTreeData>> = vec![None; top + 1];
+        for l in 0..=top {
+            let mut gpu_tree = GpuSnesimTreeData::new(tree_templates[l].len());
+            for (class_trees, &(image, _)) in cpu_trees.iter().zip(&template_classes) {
+                let tree = &class_trees[l];
+                gpu_tree
+                    .push_tree(
+                        tree.counts_raw(),
+                        tree.children_raw(),
+                        tree.cells_at_depth_raw(),
+                        self.prior(image),
+                        k,
+                    )
+                    .map_err(|e| SimError::Gpu(e.to_string()))?;
+            }
+            level_trees[l] = Some(gpu_tree);
+        }
+
+        let training_images: Vec<GpuTiData> = self
+            .images
+            .iter()
+            .enumerate()
+            .map(|(idx, ti)| {
+                let mut data = GpuTiData::from_codes(
+                    ti.dims(),
+                    ti.codes().unwrap_or_default(),
+                    k,
+                    ti.proportions(),
+                )
+                .map_err(|e| SimError::Gpu(e.to_string()))?;
+                data.proportions = self.prior(idx).iter().map(|&p| p as f32).collect();
+                Ok(data)
+            })
+            .collect::<Result<_>>()?;
+
+        let class_img_offsets: Vec<Vec<Vec<[i32; 3]>>> = template_classes
+            .iter()
+            .map(|&(_, matrix)| {
+                (0..=top)
+                    .map(|l| image_offsets(&self.templates[l], &matrix))
+                    .collect()
+            })
+            .collect();
+
+        let mut skip = vec![false; n_nodes];
+        let mut hard_gpu = Vec::with_capacity(hard.len());
+        for &(m, c) in &hard {
+            skip[m] = true;
+            hard_gpu.push((m as u32, c));
+        }
+
+        let servo_targets: Option<Vec<f32>> = self
+            .servo
+            .as_ref()
+            .map(|s| s.targets.iter().map(|&t| t as f32).collect());
+        let servo_gain = self.servo.as_ref().map_or(0.0, |s| s.gain as f32);
+
+        let paths = n_paths.min(n);
+        let kept_all = keep.kept(n);
+        let mut total_counts = vec![0u32; n_nodes * k];
+        let mut total_props: Vec<Vec<f64>> = Vec::with_capacity(n);
+        let mut kept_slots: Vec<Vec<usize>> = vec![Vec::new(); kept_all.len()];
+        let mut frontier_cache: HashMap<(usize, usize, u64), usize> = HashMap::new();
+
+        let base_count = n / paths;
+        let extra = n % paths;
+        let mut real_start = 0usize;
+
+        for p_idx in 0..paths {
+            let p_n = base_count + usize::from(p_idx < extra);
+            let path_seed = if paths == 1 {
+                seed
+            } else {
+                realization_seed(seed, 0x5EED_0000u64 + p_idx as u64)
+            };
+            let (path, rank) = multigrid_path(lattice, top, path_seed, &skip)?;
+
+            // Group path nodes by multigrid level (coarse to fine).
+            let mut by_level: Vec<Vec<u32>> = vec![Vec::new(); top + 1];
+            for &m in &path {
+                let l = level(lattice.geometry().ijk(lattice.cell(m as usize)), top);
+                by_level[l].push(m);
+            }
+
+            let mut informed = skip.clone();
+            let mut gpu_waves: Vec<GpuSnesimWave> = Vec::new();
+
+            for l in (0..=top).rev() {
+                let level_nodes = &by_level[l];
+                if level_nodes.is_empty() {
+                    continue;
+                }
+                let template = &self.templates[l];
+                let t_tree = &tree_templates[l];
+                let t_fine = &fine_offsets[l];
+                let tlen = t_tree.len();
+
+                let raw_waves: Vec<Vec<usize>> = match mode {
+                    SnesimGpuMode::Sequential => (0..level_nodes.len()).map(|i| vec![i]).collect(),
+                    SnesimGpuMode::Wave => {
+                        let first = rank[level_nodes[0] as usize];
+                        let mut wave_of = vec![0usize; level_nodes.len()];
+                        let mut groups: Vec<Vec<usize>> = Vec::new();
+                        for (t, &m_u32) in level_nodes.iter().enumerate() {
+                            let m = m_u32 as usize;
+                            let own = rank[m];
+                            let mut w = 0usize;
+                            for &delta in template {
+                                if let Some(q) = lattice.shifted(m, delta) {
+                                    let qr = rank[q];
+                                    if qr < own && qr >= first {
+                                        w = w.max(wave_of[(qr - first) as usize] + 1);
+                                    }
+                                }
+                            }
+                            wave_of[t] = w;
+                            if groups.len() <= w {
+                                groups.resize(w + 1, Vec::new());
+                            }
+                            groups[w].push(t);
+                        }
+                        let mut capped = Vec::new();
+                        for g in groups {
+                            for chunk in g.chunks(SNESIM_GPU_WAVE_CAP) {
+                                capped.push(chunk.to_vec());
+                            }
+                        }
+                        capped
+                    }
+                };
+
+                for group in raw_waves {
+                    let mut tree_nodes = Vec::new();
+                    let mut bitset_nodes = Vec::new();
+                    for &t in &group {
+                        let m = level_nodes[t] as usize;
+                        let has_fine_hard = !t_fine.is_empty()
+                            && t_fine.iter().any(|&delta| {
+                                lattice.shifted(m, delta).is_some_and(|q| informed[q])
+                            });
+                        if has_fine_hard {
+                            bitset_nodes.push(m);
+                            continue;
+                        }
+                        let mut mask = 0u64;
+                        for (d, &delta) in t_tree.iter().enumerate() {
+                            if let Some(q) = lattice.shifted(m, delta)
+                                && informed[q]
+                            {
+                                mask |= 1u64 << d;
+                            }
+                        }
+                        let class = of_node[m] as usize;
+                        let max_f = *frontier_cache.entry((class, l, mask)).or_insert_with(|| {
+                            cpu_trees[class][l].max_frontier_for_mask(mask, tlen, 64)
+                        });
+                        if max_f <= 64 {
+                            tree_nodes.push(m);
+                        } else {
+                            bitset_nodes.push(m);
+                        }
+                    }
+
+                    let build_soft = |nodes: &[usize]| -> Option<Vec<f32>> {
+                        let rows = soft.as_deref()?;
+                        let mut out = vec![-1.0f32; nodes.len() * k];
+                        let mut any = false;
+                        for (i, &m) in nodes.iter().enumerate() {
+                            if let Some(s) = &rows[m] {
+                                any = true;
+                                for (c, &p) in s.iter().enumerate() {
+                                    out[i * k + c] = p as f32;
+                                }
+                            }
+                        }
+                        any.then_some(out)
+                    };
+
+                    if !tree_nodes.is_empty() {
+                        let mut nodes_u32 = Vec::with_capacity(tree_nodes.len());
+                        let mut classes_u32 = Vec::with_capacity(tree_nodes.len());
+                        let mut nbrs = Vec::with_capacity(tree_nodes.len() * tlen);
+                        for &m in &tree_nodes {
+                            nodes_u32.push(m as u32);
+                            classes_u32.push(of_node[m]);
+                            for &delta in t_tree {
+                                let n_idx = lattice
+                                    .shifted(m, delta)
+                                    .filter(|&q| informed[q])
+                                    .map_or(-1i32, |q| q as i32);
+                                nbrs.push(n_idx);
+                            }
+                        }
+                        gpu_waves.push(GpuSnesimWave {
+                            level: l,
+                            nodes: nodes_u32,
+                            classes: classes_u32,
+                            ti_indices: Vec::new(),
+                            nbrs,
+                            soft_probs: build_soft(&tree_nodes),
+                            use_bitset: false,
+                            informed_offsets: Vec::new(),
+                            informed_nbrs: Vec::new(),
+                            informed_img_offsets: Vec::new(),
+                        });
+                    }
+
+                    if !bitset_nodes.is_empty() {
+                        let mut nodes_u32 = Vec::with_capacity(bitset_nodes.len());
+                        let mut ti_indices = Vec::with_capacity(bitset_nodes.len());
+                        let mut inf_offsets = Vec::with_capacity(bitset_nodes.len() + 1);
+                        let mut inf_nbrs = Vec::new();
+                        let mut inf_img_offsets = Vec::new();
+                        inf_offsets.push(0u32);
+                        for &m in &bitset_nodes {
+                            nodes_u32.push(m as u32);
+                            let class = of_node[m] as usize;
+                            ti_indices.push(template_classes[class].0 as u32);
+                            let img_ofs = &class_img_offsets[class][l];
+                            for (d, (&delta, &io)) in template.iter().zip(img_ofs).enumerate() {
+                                if let Some(q) = lattice.shifted(m, delta)
+                                    && informed[q]
+                                {
+                                    inf_nbrs.push(q as i32);
+                                    inf_img_offsets.push([io[0], io[1], io[2], (d + 1) as i32]);
+                                }
+                            }
+                            inf_offsets.push(inf_nbrs.len() as u32);
+                        }
+                        gpu_waves.push(GpuSnesimWave {
+                            level: l,
+                            nodes: nodes_u32,
+                            classes: Vec::new(),
+                            ti_indices,
+                            nbrs: Vec::new(),
+                            soft_probs: build_soft(&bitset_nodes),
+                            use_bitset: true,
+                            informed_offsets: inf_offsets,
+                            informed_nbrs: inf_nbrs,
+                            informed_img_offsets: inf_img_offsets,
+                        });
+                    }
+
+                    for &t in &group {
+                        informed[level_nodes[t] as usize] = true;
+                    }
+                }
+            }
+
+            let local_keeps: Vec<(usize, usize)> = kept_all
+                .iter()
+                .enumerate()
+                .filter_map(|(pos, &k_idx)| {
+                    (k_idx >= real_start && k_idx < real_start + p_n)
+                        .then_some((pos, k_idx - real_start))
+                })
+                .collect();
+            let local_keep_indices: Vec<usize> = local_keeps.iter().map(|&(_, r)| r).collect();
+            let run_seed = if paths == 1 {
+                seed
+            } else {
+                realization_seed(seed, 0xA11C_0000u64 + p_idx as u64)
+            };
+
+            let gpu_in = GpuSnesimInput {
+                mode,
+                n_nodes,
+                n_categories: k,
+                hard_data: &hard_gpu,
+                min_replicates: self.params.min_replicates,
+                servo_targets: servo_targets.as_deref(),
+                servo_gain,
+                level_trees: &level_trees,
+                training_images: &training_images,
+                waves: &gpu_waves,
+                n_realizations: p_n,
+                seed: run_seed,
+                keep_indices: &local_keep_indices,
+                max_batch: 0,
+                memory_budget: memory,
+            };
+
+            let out = run_snesim_gpu(Arc::clone(&dev), &gpu_in)
+                .map_err(|e| SimError::Gpu(e.to_string()))?;
+
+            for (dst, src) in total_counts.iter_mut().zip(&out.counts) {
+                *dst += src;
+            }
+            total_props.extend(out.proportions);
+            for ((out_pos, _), real_u8) in local_keeps.into_iter().zip(out.kept) {
+                kept_slots[out_pos] = real_u8.into_iter().map(usize::from).collect();
+            }
+            real_start += p_n;
+        }
+
+        Ok(crate::gpu::categorical_summary_from_gpu(
+            n,
+            n_nodes,
+            k,
+            &total_counts,
+            total_props,
+            kept_all,
+            kept_slots,
+        ))
+    }
+
+    #[cfg(not(feature = "gpu"))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn simulate_gpu(
+        &self,
+        _lattice: &Lattice,
+        _data: Option<(&[(f64, f64, f64)], &[usize])>,
+        _soft: Option<&[Option<Vec<f64>>]>,
+        _local: SnesimLocal,
+        _n: usize,
+        _seed: u64,
+        _keep: &Keep,
+        _memory: u64,
+        _mode: crate::SnesimGpuMode,
+        _n_paths: usize,
+    ) -> Result<CategoricalSummary> {
+        Err(SimError::Gpu(
+            "GPU support is not compiled in (enable the `gpu` feature)".into(),
+        ))
     }
 
     /// Summary of `n` realizations of continuous training images, as
@@ -1965,5 +2412,141 @@ mod tests {
             })
         };
         assert_eq!(go(1), go(4));
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn snesim_gpu_wave_honors_data_proportions_connectivity_and_determinism() {
+        let codes = channels(64);
+        let cells: Vec<usize> = (0..120).map(|i| (i * 7919) % codes.len()).collect();
+        let locs: Vec<_> = cells
+            .iter()
+            .map(|&p| ((p % 64) as f64 + 0.5, (p / 64) as f64 + 0.5, 0.5))
+            .collect();
+        let cats: Vec<usize> = cells.iter().map(|&p| codes[p] as usize).collect();
+        let snesim = Snesim::new(ti(64), params()).unwrap();
+        let g = grid(64);
+
+        let a = snesim
+            .simulate_gpu(
+                &g,
+                Some((&locs, &cats)),
+                None,
+                SnesimLocal::default(),
+                32,
+                7,
+                &Keep::Indices(vec![0, 15, 31]),
+                0,
+                crate::SnesimGpuMode::Wave,
+                1,
+            )
+            .unwrap();
+        let b = snesim
+            .simulate_gpu(
+                &g,
+                Some((&locs, &cats)),
+                None,
+                SnesimLocal::default(),
+                32,
+                7,
+                &Keep::Indices(vec![0, 15, 31]),
+                0,
+                crate::SnesimGpuMode::Wave,
+                1,
+            )
+            .unwrap();
+
+        assert_eq!(a.probabilities, b.probabilities);
+        assert_eq!(a.realizations, b.realizations);
+        assert_eq!(a.proportions.len(), 32);
+
+        // Hard data reproduced exactly at every conditioned cell.
+        for r in &a.realizations {
+            for (&cell, &cat) in cells.iter().zip(&cats) {
+                assert_eq!(r[cell], cat);
+            }
+        }
+
+        // Proportions match TI (~0.25 channels).
+        let ti_share = ti(64).proportions()[1];
+        let gpu_share = a.proportions.iter().map(|row| row[1]).sum::<f64>() / 32.0;
+        assert!(
+            (gpu_share - ti_share).abs() < 0.08,
+            "GPU share {gpu_share} vs TI {ti_share}"
+        );
+
+        // Channel connectivity (run lengths along x) significantly exceeds random scatter.
+        let gpu_run = mean(&a, |r| mean_run(r, 64));
+        assert!(
+            gpu_run > 6.0,
+            "expected connected channels, got mean_run {gpu_run}"
+        );
+
+        // Servosystem steers proportions toward target.
+        let steered = Snesim::new(
+            ti(64),
+            SnesimParams {
+                target_proportions: Some(vec![0.55, 0.45]),
+                servo: 0.85,
+                ..params()
+            },
+        )
+        .unwrap();
+        let st = steered
+            .simulate_gpu(
+                &g,
+                None,
+                None,
+                SnesimLocal::default(),
+                32,
+                11,
+                &Keep::None,
+                0,
+                crate::SnesimGpuMode::Wave,
+                4,
+            )
+            .unwrap();
+        let steered_share = st.proportions.iter().map(|row| row[1]).sum::<f64>() / 32.0;
+        assert!(
+            (steered_share - 0.45).abs() < 0.06,
+            "steered share {steered_share} far from 0.45"
+        );
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn snesim_gpu_soft_trend_and_local_anisotropy() {
+        let g = grid(40);
+        let soft: Vec<Option<Vec<f64>>> = (0..g.len())
+            .map(|m| {
+                let east = 0.05 + 0.90 * (m % 40) as f64 / 40.0;
+                Some(vec![1.0 - east, east])
+            })
+            .collect();
+        let snesim = Snesim::new(ti(64), params()).unwrap();
+        let s = snesim
+            .simulate_gpu(
+                &g,
+                None,
+                Some(&soft),
+                SnesimLocal::default(),
+                32,
+                3,
+                &Keep::None,
+                0,
+                crate::SnesimGpuMode::Wave,
+                2,
+            )
+            .unwrap();
+        let probs = &s.probabilities[1];
+        let west: f64 = (0..40)
+            .flat_map(|y| (0..10).map(move |x| probs[y * 40 + x]))
+            .sum::<f64>()
+            / 400.0;
+        let east: f64 = (0..40)
+            .flat_map(|y| (30..40).map(move |x| probs[y * 40 + x]))
+            .sum::<f64>()
+            / 400.0;
+        assert!(east - west > 0.35, "soft trend west={west} east={east}");
     }
 }

@@ -92,6 +92,10 @@ impl Transform {
             None => value,
         }
     }
+
+    pub(crate) fn table(&self) -> &NormalScoreTable {
+        &self.table
+    }
 }
 
 /// The transform of each domain code, `None` for a code without data, and

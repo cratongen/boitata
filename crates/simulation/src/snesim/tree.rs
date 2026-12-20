@@ -134,6 +134,78 @@ impl SearchTree {
         &self.cells_at_depth[depth * self.k..][..self.k]
     }
 
+    #[cfg(feature = "gpu")]
+    pub(crate) fn counts_raw(&self) -> &[u32] {
+        &self.counts
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(crate) fn children_raw(&self) -> &[u32] {
+        &self.children
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(crate) fn cells_at_depth_raw(&self) -> &[u32] {
+        &self.cells_at_depth
+    }
+
+    /// Estimates the worst-case BFS frontier size for a static informed-offset
+    /// bitmask `mask` (bit `d` = 1 if offset `d` is informed) against this tree,
+    /// returning early once `cap` is exceeded.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn max_frontier_for_mask(&self, mask: u64, len: usize, cap: usize) -> usize {
+        let last = (0..len.min(64)).rev().find(|&d| ((mask >> d) & 1) != 0);
+        let Some(last) = last else {
+            return 1;
+        };
+        let k = self.k;
+        let mut frontier = vec![0u32];
+        let mut next = Vec::new();
+        let mut peak = 1usize;
+        for d in 0..=last {
+            next.clear();
+            if ((mask >> d) & 1) == 0 {
+                for &node in &frontier {
+                    let children = &self.children[node as usize * k..][..k];
+                    for &ch in children {
+                        if ch != 0 {
+                            next.push(ch);
+                            if next.len() > cap {
+                                return cap + 1;
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Keep the category branch that produces the largest surviving frontier.
+                let mut best_c = 0usize;
+                let mut best_cnt = 0usize;
+                for c in 0..k {
+                    let cnt = frontier
+                        .iter()
+                        .filter(|&&node| self.children[node as usize * k + c] != 0)
+                        .count();
+                    if cnt > best_cnt {
+                        best_cnt = cnt;
+                        best_c = c;
+                    }
+                }
+                for &node in &frontier {
+                    let ch = self.children[node as usize * k + best_c];
+                    if ch != 0 {
+                        next.push(ch);
+                    }
+                }
+            }
+            std::mem::swap(&mut frontier, &mut next);
+            peak = peak.max(frontier.len());
+            if frontier.is_empty() {
+                break;
+            }
+        }
+        peak
+    }
+
     #[cfg(test)]
     pub fn n_nodes(&self) -> u64 {
         (self.counts.len() / self.k) as u64

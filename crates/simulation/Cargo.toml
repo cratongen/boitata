@@ -7,6 +7,11 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = ["gpu"]
+gpu = ["dep:boitata-gpu", "boitata-gpu/wgpu"]
+gpu-cuda = ["dep:boitata-gpu", "boitata-gpu/cuda"]
+
 [dependencies]
 serde.workspace = true
 nalgebra.workspace = true
@@ -19,6 +24,7 @@ variogram.workspace = true
 transforms.workspace = true
 estimation.workspace = true
 boitata-core.workspace = true
+boitata-gpu = { workspace = true, optional = true }
 boitata-io.workspace = true
 arrow-array.workspace = true
 
@@ -32,6 +38,10 @@ pprof = "0.15"
 
 [[bench]]
 name = "simulation"
+harness = false
+
+[[bench]]
+name = "gpu"
 harness = false
 
 [lints]

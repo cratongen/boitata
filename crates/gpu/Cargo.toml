@@ -1,0 +1,23 @@
+[package]
+name = "boitata-gpu"
+description = "GPU compute backend for Boitatá geostatistical simulations"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["wgpu"]
+wgpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
+cuda = []
+
+[dependencies]
+boitata-core.workspace = true
+thiserror.workspace = true
+wgpu = { workspace = true, optional = true }
+pollster = { workspace = true, optional = true }
+bytemuck = { workspace = true, optional = true }
+
+[lints]
+workspace = true

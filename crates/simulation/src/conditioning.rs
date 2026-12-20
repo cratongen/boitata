@@ -78,6 +78,13 @@ impl Conditioning {
         &self.neighbors[self.offsets[i]..self.offsets[i + 1]]
     }
 
+    pub(crate) fn to_csr_f32(&self) -> (Vec<u32>, Vec<u32>, Vec<f32>) {
+        let offsets = self.offsets.iter().map(|&o| o as u32).collect();
+        let datums = self.neighbors.iter().map(|n| n.datum).collect();
+        let weights = self.neighbors.iter().map(|n| n.weight as f32).collect();
+        (offsets, datums, weights)
+    }
+
     /// The kriged residual of node `i` in each realization of a batch, in
     /// `out`, summed in neighbour order as [`krige`] sums it;
     /// `residual(n, row)` writes neighbour `n`'s residual in each realization

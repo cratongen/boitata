@@ -168,6 +168,7 @@ Worked examples with the Python API on the synthetic datasets that `bt.datasets`
 | 13 | [Training images and their consistency](10-simulation/13-training-images/README.md) | Channel training image | `BlockModel`, `object_training_image`, `training_image_consistency` |
 | 14 | [Image quilting](10-simulation/14-image-quilting/README.md) | Channel training image, Seismic cube | `BlockModel`, `ImageQuilting`, `compare`, `SNESIM` |
 | 15 | [Seismic volumes](10-simulation/15-seismic-volumes/README.md) | Seismic cube | `write_segy`, `read_segy`, `BlockModel`, `object_training_image`, `ImageQuilting` |
+| 16 | [GPU simulation](10-simulation/16-gpu-simulation/README.md) | Clustered metal survey, Channel training image | `gpu_info`, `BlockModel`, `cell_declustering`, `NormalScore`, `experimental_variogram`, `TurningBands`, `SNESIM` |
 
 ## Validation and reporting
 

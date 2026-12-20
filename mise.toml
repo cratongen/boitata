@@ -91,6 +91,10 @@ description = "Criterion benches for the simulation crate. Pass a filter, for ex
 usage = 'arg "[filter]" default="" help="Criterion filter, for example scenario or scenario/sgs-shared"'
 run = "cargo bench -p simulation --bench simulation -- '{{usage.filter}}'"
 
+[tasks.bench-gpu]
+description = "GPU vs CPU throughput benchmark (realizations/s) for Turning Bands, SGS, SIS, and SNESIM."
+run = "cargo bench -p simulation --bench gpu"
+
 [tasks.profile]
 description = "Profile one simulation bench for 10s and print the top-15 self-time table."
 usage = 'arg "<filter>" help="Criterion filter, for example scenario/sis"'

@@ -14,6 +14,9 @@ pub enum SimError {
     #[error("transform error: {0}")]
     Transform(String),
 
+    #[error("GPU error: {0}")]
+    Gpu(String),
+
     #[error(transparent)]
     Io(#[from] boitata_io::Error),
 }

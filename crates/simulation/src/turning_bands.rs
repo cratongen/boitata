@@ -126,7 +126,12 @@ fn c1(vg: &Variogram, r: f64) -> f64 {
 ///
 /// Every entry subtracts its products in column order, so with `width ≥ n`
 /// the rows are those of the dense Cholesky, bit for bit.
-fn band_factor(vg: &Variogram, n: usize, step: f64, width: usize) -> Result<Vec<Vec<f64>>> {
+pub(crate) fn band_factor(
+    vg: &Variogram,
+    n: usize,
+    step: f64,
+    width: usize,
+) -> Result<Vec<Vec<f64>>> {
     let width = width.clamp(1, n.max(1));
     let c: Vec<f64> = (0..width).map(|d| c1(vg, d as f64 * step)).collect();
     let mut rows: Vec<Vec<f64>> = Vec::with_capacity(n);
@@ -163,7 +168,7 @@ fn band_factor(vg: &Variogram, n: usize, step: f64, width: usize) -> Result<Vec<
 /// models of bounded support; for the others the lags dropped sum to far
 /// less than the `1e-9` added to the diagonal, so the truncated covariance
 /// stays positive definite wherever the whole one is.
-fn band_width(vg: &Variogram, n: usize, step: f64) -> usize {
+pub(crate) fn band_width(vg: &Variogram, n: usize, step: f64) -> usize {
     (0..n)
         .rev()
         .find(|&d| c1(vg, d as f64 * step).abs() >= 1e-12)

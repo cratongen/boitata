@@ -42,7 +42,11 @@ spade = "2.15"
 regex = "1"
 rand = "0.8"
 rand_distr = "0.4"
+wgpu = "30"
+pollster = "0.4"
+bytemuck = { version = "1", features = ["derive"] }
 boitata-core = { path = "crates/core" }
+boitata-gpu = { path = "crates/gpu" }
 boitata-io = { path = "crates/io" }
 variogram = { path = "crates/variogram" }
 blocks = { path = "crates/blocks" }

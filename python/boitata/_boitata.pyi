@@ -1257,6 +1257,7 @@ class SGS:
         tonnage: ArrayLike | Column | None = None,
         categories: Labels | Column | None = None,
         memory: float | None = None,
+        device: Literal["cpu", "gpu", "auto"] | None = None,
     ) -> SimulationSummary: ...
 
 class DSS:
@@ -1374,6 +1375,7 @@ class TurningBands:
         tonnage: ArrayLike | Column | None = None,
         categories: Labels | Column | None = None,
         memory: float | None = None,
+        device: Literal["cpu", "gpu", "auto"] | None = None,
     ) -> SimulationSummary: ...
     def simulate_to_parquet(
         self,
@@ -1456,6 +1458,7 @@ class SIS:
         path: Literal["shared", "random"] | None = None,
         batch: int | None = None,
         memory: float | None = None,
+        device: Literal["cpu", "gpu", "auto"] | None = None,
     ) -> CategoricalSummary: ...
 
 class Plurigaussian:
@@ -2634,6 +2637,9 @@ class SNESIM:
         domains: Label | Labels | None = None,
         domain_column: str | None = None,
         memory: float | None = None,
+        device: Literal["cpu", "gpu", "auto"] | None = None,
+        mode: Literal["wave", "sequential"] = "wave",
+        n_paths: int = 1,
     ) -> CategoricalSummary | SimulationSummary: ...
 
 # Image quilting.
@@ -2670,3 +2676,8 @@ class ImageQuilting:
         secondary: ArrayLike | Column | None = None,
         memory: float | None = None,
     ) -> CategoricalSummary | SimulationSummary: ...
+
+def gpu_available() -> bool: ...
+def gpu_info() -> dict[str, Any] | None: ...
+def default_device() -> Literal["cpu", "gpu", "auto"]: ...
+def set_default_device(device: Literal["cpu", "gpu", "auto"]) -> None: ...

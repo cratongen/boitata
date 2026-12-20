@@ -505,15 +505,15 @@ pub fn sis_shared(
 /// The checked inputs of one SIS run: the data as samples, their rows of
 /// local proportions (empty without them), the rows at the `nodes` nodes,
 /// and the data proportions, the fallback of a node without neighbors.
-struct Inputs {
-    samples: Vec<Sample>,
-    means: Vec<Vec<f64>>,
-    local: Option<Vec<Vec<f64>>>,
-    marg: Vec<f64>,
+pub(crate) struct Inputs {
+    pub(crate) samples: Vec<Sample>,
+    pub(crate) means: Vec<Vec<f64>>,
+    pub(crate) local: Option<Vec<Vec<f64>>>,
+    pub(crate) marg: Vec<f64>,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn inputs(
+pub(crate) fn inputs(
     data_locs: &[(f64, f64, f64)],
     data_cats: &[usize],
     data_holes: Option<&[u32]>,
@@ -595,7 +595,10 @@ enum Step {
 }
 
 /// Categories that share a variogram, and the index of each group's variogram.
-fn variogram_groups(variograms: &[Variogram], local: bool) -> (Vec<usize>, Vec<Vec<usize>>) {
+pub(crate) fn variogram_groups(
+    variograms: &[Variogram],
+    local: bool,
+) -> (Vec<usize>, Vec<Vec<usize>>) {
     let mut reps: Vec<usize> = Vec::new();
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for (c, vg) in variograms.iter().enumerate() {

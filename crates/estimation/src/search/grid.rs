@@ -1,5 +1,6 @@
 //! Cells in the search ellipsoid's frame, visited nearest first.
 
+use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::sync::OnceLock;
@@ -13,6 +14,10 @@ const REACH: i64 = 12;
 /// Candidates by (squared distance bits, index): distances are never
 /// negative, so their bits order them.
 type Heap = BinaryHeap<Reverse<(u64, u32)>>;
+
+thread_local! {
+    static HEAP_SCRATCH: Cell<Heap> = const { Cell::new(Heap::new()) };
+}
 
 #[derive(Clone, Copy)]
 struct Entry {
@@ -217,23 +222,31 @@ impl Grid {
         let h2 = self.h * self.h;
         // Cells beyond the table may be as close as REACH - 1 sides.
         let beyond = h2 * ((REACH - 1) * (REACH - 1)) as f64;
-        let mut heap = Heap::new();
+        let heap = HEAP_SCRATCH.with(|cell| {
+            let mut h = cell.take();
+            h.clear();
+            h
+        });
+        struct ReturnHeap(Heap);
+        impl Drop for ReturnHeap {
+            fn drop(&mut self) {
+                let h = std::mem::take(&mut self.0);
+                HEAP_SCRATCH.with(|cell| cell.set(h));
+            }
+        }
+        let mut guard = ReturnHeap(heap);
+        let heap = &mut guard.0;
         let mut begin = 0;
         for &(m, end) in shells {
             let bound = (h2 * m as f64).min(beyond) * (1.0 - 1e-9);
             if bound > radius2 {
                 break;
             }
-            if release(&mut heap, bound, &mut visit) {
+            if release(heap, bound, &mut visit) {
                 return;
             }
             for o in &offsets[begin..end] {
-                self.scan(
-                    [c[0] + o[0], c[1] + o[1], c[2] + o[2]],
-                    q,
-                    radius2,
-                    &mut heap,
-                );
+                self.scan([c[0] + o[0], c[1] + o[1], c[2] + o[2]], q, radius2, heap);
             }
             begin = end;
         }
@@ -246,12 +259,12 @@ impl Grid {
             if bound > radius2 {
                 break;
             }
-            if release(&mut heap, bound, &mut visit) {
+            if release(heap, bound, &mut visit) {
                 return;
             }
-            self.ring(c, r, q, radius2, &mut heap);
+            self.ring(c, r, q, radius2, heap);
         }
-        release(&mut heap, f64::INFINITY, &mut visit);
+        release(heap, f64::INFINITY, &mut visit);
     }
 
     /// Calls `visit(d2, i)` for every point within `radius2` of `q`, in no
@@ -348,17 +361,21 @@ impl Grid {
     fn ring(&self, c: [i64; 3], r: i64, q: &[f64; 3], radius2: f64, heap: &mut Heap) {
         let lo = |d: usize| (-r).max(-c[d]);
         let hi = |d: usize| r.min(self.dims[d] - 1 - c[d]);
+        let z_lo = lo(2);
+        let z_hi = hi(2);
         for x in lo(0)..=hi(0) {
             for y in lo(1)..=hi(1) {
-                let zs: Vec<i64> = match x.abs() == r || y.abs() == r {
-                    true => (lo(2)..=hi(2)).collect(),
-                    false => [-r, r]
-                        .into_iter()
-                        .filter(|z| (lo(2)..=hi(2)).contains(z))
-                        .collect(),
-                };
-                for z in zs {
-                    self.scan([c[0] + x, c[1] + y, c[2] + z], q, radius2, heap);
+                if x.abs() == r || y.abs() == r {
+                    for z in z_lo..=z_hi {
+                        self.scan([c[0] + x, c[1] + y, c[2] + z], q, radius2, heap);
+                    }
+                } else {
+                    if (-r) >= z_lo && (-r) <= z_hi {
+                        self.scan([c[0] + x, c[1] + y, c[2] - r], q, radius2, heap);
+                    }
+                    if r != -r && r >= z_lo && r <= z_hi {
+                        self.scan([c[0] + x, c[1] + y, c[2] + r], q, radius2, heap);
+                    }
                 }
             }
         }

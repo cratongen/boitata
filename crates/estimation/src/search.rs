@@ -7,8 +7,10 @@
 //! does, and goes to the next pass. [`SearchTree`] answers the same query as
 //! [`neighbors`] from a grid of cells visited nearest first.
 
-use std::collections::HashMap;
+use std::cell::Cell;
+use std::cmp::Reverse;
 use std::collections::hash_map::Entry;
+use std::collections::{BinaryHeap, HashMap};
 
 use boitata_core::block_frame;
 use nalgebra::{Matrix3, Vector3};
@@ -20,6 +22,12 @@ use crate::error::{EstimError, Result};
 
 mod grid;
 use grid::{Grid, d2};
+
+type LocalHeap = BinaryHeap<Reverse<(u64, u32)>>;
+
+thread_local! {
+    static LOCAL_HEAP: Cell<LocalHeap> = const { Cell::new(LocalHeap::new()) };
+}
 
 type Point = (f64, f64, f64);
 
@@ -395,6 +403,7 @@ pub fn neighborhood_groups(searches: &[(&Search, Option<&Variogram>)]) -> Vec<Ve
 #[derive(Clone, Copy)]
 struct Sectors {
     axes: Matrix3<f64>,
+    is_identity: bool,
     planar: bool,
     plane: Option<usize>,
 }
@@ -403,6 +412,7 @@ impl Sectors {
     /// Axes of `aniso` as (x, y, z) at zero rotation, so an unrotated
     /// ellipsoid splits along the coordinate axes.
     fn new(aniso: Option<&Anisotropy>, planar: bool, params: &Search) -> Self {
+        let is_identity = aniso.is_none();
         let axes = aniso.map_or_else(Matrix3::identity, |a| {
             let Angles {
                 azimuth, dip, rake, ..
@@ -411,6 +421,7 @@ impl Sectors {
         });
         Self {
             axes,
+            is_identity,
             planar,
             plane: params.sectors.map(|p| p.count),
         }
@@ -425,17 +436,25 @@ impl Sectors {
     }
 
     /// Sector (0..count) of `s` around `target`.
+    #[inline]
     fn of(&self, target: &Point, s: &Point) -> usize {
-        let d = self.axes * Vector3::new(s.0 - target.0, s.1 - target.1, s.2 - target.2);
+        let (dx, dy, dz) = if self.is_identity {
+            (s.0 - target.0, s.1 - target.1, s.2 - target.2)
+        } else {
+            let d = self.axes * Vector3::new(s.0 - target.0, s.1 - target.1, s.2 - target.2);
+            (d.x, d.y, d.z)
+        };
         if let Some(n) = self.plane {
             // block_frame puts the major axis on y and the semi-major on -x
-            let turn = (-d.x).atan2(d.y).rem_euclid(std::f64::consts::TAU);
+            let turn = (-dx).atan2(dy).rem_euclid(std::f64::consts::TAU);
             return ((turn / std::f64::consts::TAU * n as f64) as usize).min(n - 1);
         }
-        let [bx, by, bz] = [d.x, d.y, d.z].map(|v| (v >= 0.0) as usize);
+        let bx = (dx >= 0.0) as usize;
+        let by = (dy >= 0.0) as usize;
         if self.planar {
             (bx << 1) | by
         } else {
+            let bz = (dz >= 0.0) as usize;
             (bx << 2) | (by << 1) | bz
         }
     }
@@ -472,35 +491,50 @@ fn planar<'a>(mut locs: impl Iterator<Item = &'a Point>) -> bool {
     locs.all(|p| Some(p.2) == z)
 }
 
+const INLINE_HOLES: usize = 32;
+
 /// Greedy selection over candidates offered by increasing distance.
 struct Selector<'a> {
     target: &'a Point,
     params: &'a Search,
     sectors: &'a Sectors,
     chosen: Vec<usize>,
-    per_hole: Vec<(u32, usize)>,
+    track_holes: bool,
+    hole_inline: [(u32, usize); INLINE_HOLES],
+    hole_len: usize,
+    hole_extra: Vec<(u32, usize)>,
     untagged: usize,
-    per_sector: Vec<usize>,
+    balances: bool,
+    sector_inline: [usize; 8],
+    sector_extra: Vec<usize>,
+    sector_count: usize,
     sector_cap: usize,
 }
 
 impl<'a> Selector<'a> {
     fn new(target: &'a Point, params: &'a Search, sectors: &'a Sectors) -> Self {
+        let balances = params.balances();
+        let sector_count = if balances { sectors.count() } else { 0 };
+        let sector_extra = if sector_count > 8 {
+            vec![0; sector_count]
+        } else {
+            Vec::new()
+        };
+        let track_holes = params.max_per_hole.is_some() || params.min_holes.is_some();
         Self {
             target,
             params,
             sectors,
-            chosen: vec![],
-            per_hole: vec![],
+            chosen: Vec::with_capacity(params.max_samples.min(64)),
+            track_holes,
+            hole_inline: [(0, 0); INLINE_HOLES],
+            hole_len: 0,
+            hole_extra: Vec::new(),
             untagged: 0,
-            per_sector: vec![
-                0;
-                if params.balances() {
-                    sectors.count()
-                } else {
-                    0
-                }
-            ],
+            balances,
+            sector_inline: [0; 8],
+            sector_extra,
+            sector_count,
             sector_cap: match (params.sectors, params.octant) {
                 (Some(p), _) => p.max_per_sector,
                 (None, true) => params
@@ -511,32 +545,95 @@ impl<'a> Selector<'a> {
         }
     }
 
+    #[inline]
     fn full(&self) -> bool {
         self.chosen.len() >= self.params.max_samples
     }
 
+    #[inline]
+    fn find_hole(&self, h: u32) -> Option<usize> {
+        for k in 0..self.hole_len {
+            if self.hole_inline[k].0 == h {
+                return Some(k);
+            }
+        }
+        self.hole_extra
+            .iter()
+            .position(|p| p.0 == h)
+            .map(|k| INLINE_HOLES + k)
+    }
+
+    #[inline]
+    fn hole_count(&self, idx: usize) -> usize {
+        if idx < INLINE_HOLES {
+            self.hole_inline[idx].1
+        } else {
+            self.hole_extra[idx - INLINE_HOLES].1
+        }
+    }
+
+    #[inline]
+    fn inc_hole(&mut self, idx: usize) {
+        if idx < INLINE_HOLES {
+            self.hole_inline[idx].1 += 1;
+        } else {
+            self.hole_extra[idx - INLINE_HOLES].1 += 1;
+        }
+    }
+
+    #[inline]
+    fn push_hole(&mut self, h: u32) {
+        if self.hole_len < INLINE_HOLES {
+            self.hole_inline[self.hole_len] = (h, 1);
+            self.hole_len += 1;
+        } else {
+            self.hole_extra.push((h, 1));
+        }
+    }
+
+    #[inline]
+    fn sector_slice(&self) -> &[usize] {
+        if self.sector_count > 8 {
+            &self.sector_extra
+        } else {
+            &self.sector_inline[..self.sector_count]
+        }
+    }
+
     /// Offers sample `idx`; true once the selection is full.
+    #[inline]
     fn offer(&mut self, idx: usize, loc: &Point, hole: Option<u32>) -> bool {
         if self.full() {
             return true;
         }
-        let seen = hole.and_then(|h| self.per_hole.iter().position(|p| p.0 == h));
+        let seen = if self.track_holes {
+            hole.and_then(|h| self.find_hole(h))
+        } else {
+            None
+        };
         if let (Some(cap), Some(k)) = (self.params.max_per_hole, seen)
-            && self.per_hole[k].1 >= cap
+            && self.hole_count(k) >= cap
         {
             return false;
         }
-        if self.params.balances() {
+        if self.balances {
             let o = self.sectors.of(self.target, loc);
-            if self.per_sector[o] >= self.sector_cap {
+            let count = if self.sector_count > 8 {
+                &mut self.sector_extra[o]
+            } else {
+                &mut self.sector_inline[o]
+            };
+            if *count >= self.sector_cap {
                 return false;
             }
-            self.per_sector[o] += 1;
+            *count += 1;
         }
-        match (hole, seen) {
-            (Some(_), Some(k)) => self.per_hole[k].1 += 1,
-            (Some(h), None) => self.per_hole.push((h, 1)),
-            (None, _) => self.untagged += 1,
+        if self.track_holes {
+            match (hole, seen) {
+                (Some(_), Some(k)) => self.inc_hole(k),
+                (Some(h), None) => self.push_hole(h),
+                (None, _) => self.untagged += 1,
+            }
         }
         self.chosen.push(idx);
         self.full()
@@ -555,19 +652,19 @@ impl<'a> Selector<'a> {
             ));
         }
         if let Some(n) = p.min_sectors {
-            let held = self.per_sector.iter().filter(|&&c| c > 0).count();
+            let held = self.sector_slice().iter().filter(|&&c| c > 0).count();
             if held < n {
                 return fail(format!("samples in {held} sectors, need at least {n}"));
             }
         }
         if let Some(n) = p.max_empty_sectors {
-            let run = self.sectors.longest_empty(&self.per_sector);
+            let run = self.sectors.longest_empty(self.sector_slice());
             if run > n {
                 return fail(format!("{run} consecutive empty sectors, at most {n}"));
             }
         }
         if let Some(n) = p.min_holes {
-            let holes = self.per_hole.len() + self.untagged;
+            let holes = self.hole_len + self.hole_extra.len() + self.untagged;
             if holes < n {
                 return fail(format!("samples from {holes} holes, need at least {n}"));
             }
@@ -707,6 +804,7 @@ pub struct SearchTree {
 #[derive(Clone, Copy)]
 struct Space {
     frame: Matrix3<f64>,
+    is_identity: bool,
     origin: Option<Point>,
 }
 
@@ -714,6 +812,7 @@ impl Space {
     fn new<'a>(aniso: Option<&Anisotropy>, locs: impl IntoIterator<Item = &'a Point>) -> Self {
         let mut space = Self {
             frame: aniso.map_or_else(Matrix3::identity, Anisotropy::matrix),
+            is_identity: aniso.is_none(),
             origin: None,
         };
         for p in locs {
@@ -733,8 +832,12 @@ impl Space {
         self.origin.is_some()
     }
 
+    #[inline]
     fn project(&self, p: &Point) -> [f64; 3] {
         let o = self.origin.unwrap_or_default();
+        if self.is_identity {
+            return [p.0 - o.0, p.1 - o.1, p.2 - o.2];
+        }
         let q = self.frame * Vector3::new(p.0 - o.0, p.1 - o.1, p.2 - o.2);
         [q.x, q.y, q.z]
     }
@@ -827,10 +930,113 @@ impl SearchTree {
         local: &Anisotropy,
     ) -> Result<Vec<usize>> {
         let params = &self.params;
+        let sectors = Sectors::new(Some(local), self.sectors.planar, params);
+        if self.is_empty() || params.max_samples == 0 {
+            return Selector::new(target, params, &sectors).finish();
+        }
         let query = self.project(target);
         let axes = &local.angles;
-        let reach = params.radius * axes.major.max(axes.semi).max(axes.minor);
+        let max_axis = axes.major.max(axes.semi).max(axes.minor);
+        let reach = params.radius * max_axis;
         let radius2 = reach * reach;
+
+        if self.space.is_identity {
+            let mut selector = Selector::new(target, params, &sectors);
+            let inv_max = 1.0 / max_axis;
+            let local_heap = LOCAL_HEAP.with(|cell| {
+                let mut h = cell.take();
+                h.clear();
+                h
+            });
+            struct ReturnLocalHeap(LocalHeap);
+            impl Drop for ReturnLocalHeap {
+                fn drop(&mut self) {
+                    let h = std::mem::take(&mut self.0);
+                    LOCAL_HEAP.with(|cell| cell.set(h));
+                }
+            }
+            let mut guard = ReturnLocalHeap(local_heap);
+            let heap = &mut guard.0;
+            let mut group: Vec<usize> = Vec::new();
+            let mut at = f64::NAN;
+            let mut full = false;
+            let mut last_d2 = -1.0f64;
+            let mut lb = 0.0f64;
+
+            self.index.nearest(&query, radius2, |d_world2, i| {
+                if d_world2 != last_d2 {
+                    last_d2 = d_world2;
+                    lb = d_world2.sqrt() * inv_max * (1.0 - 1e-9);
+                    while let Some(&Reverse((bits, j))) = heap.peek() {
+                        let d = f64::from_bits(bits);
+                        if d >= lb {
+                            break;
+                        }
+                        heap.pop();
+                        if domain.is_none() {
+                            if selector.offer(
+                                j as usize,
+                                &self.locs[j as usize],
+                                self.holes[j as usize],
+                            ) {
+                                full = true;
+                                return true;
+                            }
+                        } else {
+                            if d != at && !group.is_empty() {
+                                full =
+                                    self.offer_admitted(&mut group, target, domain, &mut selector);
+                                if full {
+                                    return true;
+                                }
+                            }
+                            at = d;
+                            group.push(j as usize);
+                        }
+                    }
+                    if domain.is_some() && !group.is_empty() && at < lb {
+                        full = self.offer_admitted(&mut group, target, domain, &mut selector);
+                        if full {
+                            return true;
+                        }
+                    }
+                }
+                let d = local.lag(target, &self.locs[i]);
+                if d <= params.radius && self.admits(target, domain, i, d) {
+                    heap.push(Reverse((d.to_bits(), i as u32)));
+                }
+                false
+            });
+            if !full {
+                while let Some(Reverse((bits, j))) = heap.pop() {
+                    let d = f64::from_bits(bits);
+                    if domain.is_none() {
+                        if selector.offer(
+                            j as usize,
+                            &self.locs[j as usize],
+                            self.holes[j as usize],
+                        ) {
+                            full = true;
+                            break;
+                        }
+                    } else {
+                        if d != at && !group.is_empty() {
+                            full = self.offer_admitted(&mut group, target, domain, &mut selector);
+                            if full {
+                                break;
+                            }
+                        }
+                        at = d;
+                        group.push(j as usize);
+                    }
+                }
+                if !full && domain.is_some() && !group.is_empty() {
+                    self.offer_admitted(&mut group, target, domain, &mut selector);
+                }
+            }
+            return selector.finish();
+        }
+
         let mut near = vec![];
         self.index.within(&query, radius2, |_, i| {
             near.push(i);
@@ -843,7 +1049,6 @@ impl SearchTree {
             .collect();
         found.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         let ordered = self.one_per_location(found.into_iter().map(|f| f.1), domain);
-        let sectors = Sectors::new(Some(local), self.sectors.planar, params);
         select(
             target,
             ordered,
@@ -852,6 +1057,30 @@ impl SearchTree {
             params,
             &sectors,
         )
+    }
+
+    fn offer_admitted(
+        &self,
+        group: &mut Vec<usize>,
+        _target: &Point,
+        domain: Option<u32>,
+        selector: &mut Selector,
+    ) -> bool {
+        if group.len() == 1 || domain.is_none() {
+            for i in group.drain(..) {
+                if selector.offer(i, &self.locs[i], self.holes[i]) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        let admitted: Vec<usize> = std::mem::take(group);
+        for i in self.one_per_location(admitted, domain) {
+            if selector.offer(i, &self.locs[i], self.holes[i]) {
+                return true;
+            }
+        }
+        false
     }
 
     fn admits(&self, target: &Point, domain: Option<u32>, i: usize, distance: f64) -> bool {
@@ -960,21 +1189,37 @@ impl SearchTree {
             return selector.finish();
         }
         let query = self.project(target);
+        let radius2 = params.radius * params.radius;
+        if domain.is_none() {
+            let needs_admit = params
+                .high_grade
+                .as_ref()
+                .is_some_and(|h| h.mode == HighGradeMode::Drop);
+            self.index.nearest(&query, radius2, |d2, i| {
+                if Some(i) == left_out {
+                    return false;
+                }
+                if needs_admit && !self.admits(target, None, i, d2.sqrt()) {
+                    return false;
+                }
+                selector.offer(i, &self.locs[i], self.holes[i])
+            });
+            return selector.finish();
+        }
         let mut group: Vec<usize> = vec![];
         let mut at = f64::NAN;
         let mut full = false;
-        self.index
-            .nearest(&query, params.radius * params.radius, |d2, i| {
-                if d2 != at && !group.is_empty() {
-                    full = self.offer(&mut group, at, target, domain, left_out, &mut selector);
-                    if full {
-                        return true;
-                    }
+        self.index.nearest(&query, radius2, |d2, i| {
+            if d2 != at && !group.is_empty() {
+                full = self.offer(&mut group, at, target, domain, left_out, &mut selector);
+                if full {
+                    return true;
                 }
-                at = d2;
-                group.push(i);
-                false
-            });
+            }
+            at = d2;
+            group.push(i);
+            false
+        });
         if !full {
             self.offer(&mut group, at, target, domain, left_out, &mut selector);
         }
@@ -992,9 +1237,17 @@ impl SearchTree {
         left_out: Option<usize>,
         selector: &mut Selector,
     ) -> bool {
+        if group.len() == 1 {
+            let i = group.pop().unwrap();
+            if Some(i) == left_out || !self.admits(target, domain, i, d2.sqrt()) {
+                return false;
+            }
+            return selector.offer(i, &self.locs[i], self.holes[i]);
+        }
+        let dist = d2.sqrt();
         let admitted: Vec<usize> = group
             .drain(..)
-            .filter(|&i| Some(i) != left_out && self.admits(target, domain, i, d2.sqrt()))
+            .filter(|&i| Some(i) != left_out && self.admits(target, domain, i, dist))
             .collect();
         for i in self.one_per_location(admitted, domain) {
             if selector.offer(i, &self.locs[i], self.holes[i]) {

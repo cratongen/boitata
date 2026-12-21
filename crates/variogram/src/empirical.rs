@@ -181,6 +181,17 @@ pub fn experimental<'a>(
     let n_bins = check(locations, values, bins)?;
     direction.map(Direction::validate).transpose()?;
     let scale = scale(values, estimator, standardize)?;
+    if matches!(
+        estimator,
+        Estimator::Matheron
+            | Estimator::Madogram
+            | Estimator::CressieHawkins
+            | Estimator::PairwiseRelative
+    ) {
+        let (sums, counts) =
+            sweep_scalar_direct(locations, values, bins, n_bins, direction, estimator);
+        return Ok(collect_scalar(bins, &sums, &counts, estimator, scale));
+    }
     let (sums, counts) = sweep(
         locations,
         None,
@@ -319,6 +330,11 @@ pub fn cross_experimental<'a>(
             variance: covariance,
             divisor: divisor(variance(values), variance(other))?,
         };
+        if estimator == Estimator::Matheron {
+            let (sums, counts) =
+                sweep_scalar_cross(locations, values, other, bins, n_bins, direction);
+            return Ok(collect_scalar(bins, &sums, &counts, estimator, scale));
+        }
         let pair = |t: usize, h: usize| {
             let (d1, d2) = (values[t] - values[h], other[t] - other[h]);
             let (t1, h2) = (values[t], other[h]);
@@ -653,6 +669,777 @@ fn local_bin(
     }
 }
 
+#[inline]
+fn classify_d2(
+    d: (f64, f64, f64),
+    d2: f64,
+    max_lag2_slack: f64,
+    bins: &LagBins,
+    n_bins: usize,
+    dir: Option<&Cone>,
+    one_sided: bool,
+) -> Option<(usize, f64)> {
+    if d2 == 0.0 || d2 > max_lag2_slack {
+        return None;
+    }
+    let (dx, dy, dz) = d;
+    let mut side = 0.0;
+    if let Some((dc, u, ct)) = dir {
+        let along = dx * u.0 + dy * u.1 + dz * u.2;
+        if one_sided && along < 0.0 {
+            return None;
+        }
+        if along * along < (*ct * *ct) * d2 * (1.0 - 1e-12) {
+            return None;
+        }
+        if let Some(bw) = dc.bandwidth {
+            let perp2 = d2 - along * along;
+            if perp2 > bw * bw * (1.0 + 1e-12) {
+                return None;
+            }
+        }
+        let dist = d2.sqrt();
+        if dist == 0.0 || dist > bins.max_lag {
+            return None;
+        }
+        let proj = along / dist;
+        if proj.abs() < *ct || (one_sided && proj < 0.0) {
+            return None;
+        }
+        if let Some(bw) = dc.bandwidth {
+            let perp2 = d2 - along * along;
+            if perp2.max(0.0).sqrt() > bw {
+                return None;
+            }
+        }
+        side = proj.signum();
+        return Some((
+            ((dist / bins.lag_width).floor() as usize).min(n_bins - 1),
+            side,
+        ));
+    }
+    let dist = d2.sqrt();
+    if dist == 0.0 || dist > bins.max_lag {
+        return None;
+    }
+    Some((
+        ((dist / bins.lag_width).floor() as usize).min(n_bins - 1),
+        side,
+    ))
+}
+
+/// Deterministic spatial cell list of side `max_lag` for scattered points.
+/// Every pair within `max_lag` lies in the same cell or one of the 13 forward
+/// neighbor cells. Cells and points within each cell are sorted deterministically
+/// so parallel sweeps over fixed strided point chunks are independent of thread count.
+struct SpatialGrid {
+    pts: Vec<(f64, f64, f64)>,
+    orig: Vec<usize>,
+    /// Cell index of each packed point `0..pts.len()`.
+    cell_of: Vec<u32>,
+    /// `(start, end, forward_neighbor_cell_indices)` per occupied cell.
+    cells: Vec<(usize, usize, Vec<usize>)>,
+}
+
+impl SpatialGrid {
+    fn try_build(points: &[(f64, f64, f64)], max_lag: f64) -> Option<Self> {
+        let n = points.len();
+        if n < 64 || !max_lag.is_finite() || max_lag <= 0.0 {
+            return None;
+        }
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for &(x, y, z) in points {
+            if !(x.is_finite() && y.is_finite() && z.is_finite()) {
+                return None;
+            }
+            lo[0] = lo[0].min(x);
+            lo[1] = lo[1].min(y);
+            lo[2] = lo[2].min(z);
+            hi[0] = hi[0].max(x);
+            hi[1] = hi[1].max(y);
+            hi[2] = hi[2].max(z);
+        }
+        let h = max_lag;
+        let spans = [0, 1, 2].map(|a| (hi[a] - lo[a]) / h);
+        if spans.iter().any(|&s| s > 1e12) || spans.iter().copied().fold(0.0, f64::max) < 2.0 {
+            return None;
+        }
+        let inv_h = 1.0 / h;
+        let mut keyed: Vec<([i64; 3], u32)> = points
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, y, z))| {
+                (
+                    [
+                        ((x - lo[0]) * inv_h).floor() as i64,
+                        ((y - lo[1]) * inv_h).floor() as i64,
+                        ((z - lo[2]) * inv_h).floor() as i64,
+                    ],
+                    i as u32,
+                )
+            })
+            .collect();
+        keyed.sort_unstable();
+
+        let mut keys: Vec<[i64; 3]> = Vec::new();
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        let mut pts = Vec::with_capacity(n);
+        let mut orig = Vec::with_capacity(n);
+        let mut cell_of = Vec::with_capacity(n);
+        let mut idx = 0;
+        while idx < n {
+            let key = keyed[idx].0;
+            let start = idx;
+            let cell_id = keys.len() as u32;
+            while idx < n && keyed[idx].0 == key {
+                let o = keyed[idx].1 as usize;
+                pts.push(points[o]);
+                orig.push(o);
+                cell_of.push(cell_id);
+                idx += 1;
+            }
+            keys.push(key);
+            ranges.push((start, idx));
+        }
+
+        const FORWARD: [[i64; 3]; 13] = [
+            [0, 0, 1],
+            [0, 1, -1],
+            [0, 1, 0],
+            [0, 1, 1],
+            [1, -1, -1],
+            [1, -1, 0],
+            [1, -1, 1],
+            [1, 0, -1],
+            [1, 0, 0],
+            [1, 0, 1],
+            [1, 1, -1],
+            [1, 1, 0],
+            [1, 1, 1],
+        ];
+        let cells: Vec<(usize, usize, Vec<usize>)> = keys
+            .iter()
+            .zip(ranges)
+            .map(|(&key, (start, end))| {
+                let mut nbrs = Vec::new();
+                for off in FORWARD {
+                    let target = [key[0] + off[0], key[1] + off[1], key[2] + off[2]];
+                    if let Ok(c2) = keys.binary_search(&target) {
+                        nbrs.push(c2);
+                    }
+                }
+                (start, end, nbrs)
+            })
+            .collect();
+
+        Some(Self {
+            pts,
+            orig,
+            cell_of,
+            cells,
+        })
+    }
+}
+
+#[inline]
+fn scalar_direct_term(a: f64, b: f64, estimator: Estimator) -> f64 {
+    let d = a - b;
+    match estimator {
+        Estimator::Matheron => d * d,
+        Estimator::Madogram => d.abs(),
+        Estimator::CressieHawkins => d.abs().sqrt(),
+        Estimator::PairwiseRelative => {
+            let p = a + b;
+            if p > 0.0 { 4.0 * d * d / (p * p) } else { 0.0 }
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn sweep_scalar_direct(
+    tails: Support,
+    values: &[f64],
+    bins: &LagBins,
+    n_bins: usize,
+    direction: Option<&Direction>,
+    estimator: Estimator,
+) -> (Vec<f64>, Vec<usize>) {
+    let dir = direction.map(|d| (d, d.unit(), d.tolerance.to_radians().cos()));
+    match tails {
+        Support::Points(pts) => {
+            point_sweep_scalar_direct(pts, values, bins, n_bins, dir.as_ref(), estimator)
+        }
+        Support::Grid(geometry, cells) => grid_sweep_scalar_direct(
+            geometry,
+            cells,
+            values,
+            bins,
+            n_bins,
+            dir.as_ref(),
+            estimator,
+        ),
+    }
+}
+
+fn sweep_scalar_cross(
+    tails: Support,
+    v1: &[f64],
+    v2: &[f64],
+    bins: &LagBins,
+    n_bins: usize,
+    direction: Option<&Direction>,
+) -> (Vec<f64>, Vec<usize>) {
+    let dir = direction.map(|d| (d, d.unit(), d.tolerance.to_radians().cos()));
+    match tails {
+        Support::Points(pts) => point_sweep_scalar_cross(pts, v1, v2, bins, n_bins, dir.as_ref()),
+        Support::Grid(geometry, cells) => {
+            grid_sweep_scalar_cross(geometry, cells, v1, v2, bins, n_bins, dir.as_ref())
+        }
+    }
+}
+
+fn point_sweep_scalar_direct(
+    tails: &[(f64, f64, f64)],
+    values: &[f64],
+    bins: &LagBins,
+    n_bins: usize,
+    dir: Option<&Cone>,
+    estimator: Estimator,
+) -> (Vec<f64>, Vec<usize>) {
+    const N_CHUNKS: usize = 64;
+    let max_lag2_slack = bins.max_lag * bins.max_lag * (1.0 + 1e-12);
+
+    if let Some(grid) = SpatialGrid::try_build(tails, bins.max_lag) {
+        let packed_vals: Vec<f64> = grid.orig.iter().map(|&o| values[o]).collect();
+        let n = grid.pts.len();
+        let partials: Vec<(Vec<f64>, Vec<usize>)> = (0..N_CHUNKS)
+            .into_par_iter()
+            .map(|chunk| {
+                let mut sums = vec![0.0f64; n_bins];
+                let mut counts = vec![0usize; n_bins];
+                for p in (chunk..n).step_by(N_CHUNKS) {
+                    let pi = grid.pts[p];
+                    let vi = packed_vals[p];
+                    let c = grid.cell_of[p] as usize;
+                    let (_, end, ref nbrs) = grid.cells[c];
+                    for q in (p + 1)..end {
+                        let pj = grid.pts[q];
+                        let d = (pj.0 - pi.0, pj.1 - pi.1, pj.2 - pi.2);
+                        let d2 = d.0 * d.0 + d.1 * d.1 + d.2 * d.2;
+                        if let Some((idx, _)) =
+                            classify_d2(d, d2, max_lag2_slack, bins, n_bins, dir, false)
+                        {
+                            sums[idx] += scalar_direct_term(vi, packed_vals[q], estimator);
+                            counts[idx] += 1;
+                        }
+                    }
+                    for &c2 in nbrs {
+                        let (s2, e2, _) = grid.cells[c2];
+                        for q in s2..e2 {
+                            let pj = grid.pts[q];
+                            let d = (pj.0 - pi.0, pj.1 - pi.1, pj.2 - pi.2);
+                            let d2 = d.0 * d.0 + d.1 * d.1 + d.2 * d.2;
+                            if let Some((idx, _)) =
+                                classify_d2(d, d2, max_lag2_slack, bins, n_bins, dir, false)
+                            {
+                                sums[idx] += scalar_direct_term(vi, packed_vals[q], estimator);
+                                counts[idx] += 1;
+                            }
+                        }
+                    }
+                }
+                (sums, counts)
+            })
+            .collect();
+        let mut sums = vec![0.0f64; n_bins];
+        let mut counts = vec![0usize; n_bins];
+        for (cs, cc) in &partials {
+            for b in 0..n_bins {
+                sums[b] += cs[b];
+                counts[b] += cc[b];
+            }
+        }
+        return (sums, counts);
+    }
+
+    let n = tails.len();
+    let partials: Vec<(Vec<f64>, Vec<usize>)> = (0..N_CHUNKS)
+        .into_par_iter()
+        .map(|chunk| {
+            let mut sums = vec![0.0f64; n_bins];
+            let mut counts = vec![0usize; n_bins];
+            for i in (chunk..n).step_by(N_CHUNKS) {
+                let pi = tails[i];
+                let vi = values[i];
+                for j in (i + 1)..n {
+                    let pj = tails[j];
+                    let d = (pj.0 - pi.0, pj.1 - pi.1, pj.2 - pi.2);
+                    let d2 = d.0 * d.0 + d.1 * d.1 + d.2 * d.2;
+                    if let Some((idx, _)) =
+                        classify_d2(d, d2, max_lag2_slack, bins, n_bins, dir, false)
+                    {
+                        sums[idx] += scalar_direct_term(vi, values[j], estimator);
+                        counts[idx] += 1;
+                    }
+                }
+            }
+            (sums, counts)
+        })
+        .collect();
+    let mut sums = vec![0.0f64; n_bins];
+    let mut counts = vec![0usize; n_bins];
+    for (cs, cc) in &partials {
+        for b in 0..n_bins {
+            sums[b] += cs[b];
+            counts[b] += cc[b];
+        }
+    }
+    (sums, counts)
+}
+
+fn point_sweep_scalar_cross(
+    tails: &[(f64, f64, f64)],
+    v1: &[f64],
+    v2: &[f64],
+    bins: &LagBins,
+    n_bins: usize,
+    dir: Option<&Cone>,
+) -> (Vec<f64>, Vec<usize>) {
+    const N_CHUNKS: usize = 64;
+    let max_lag2_slack = bins.max_lag * bins.max_lag * (1.0 + 1e-12);
+
+    if let Some(grid) = SpatialGrid::try_build(tails, bins.max_lag) {
+        let pv1: Vec<f64> = grid.orig.iter().map(|&o| v1[o]).collect();
+        let pv2: Vec<f64> = grid.orig.iter().map(|&o| v2[o]).collect();
+        let n = grid.pts.len();
+        let partials: Vec<(Vec<f64>, Vec<usize>)> = (0..N_CHUNKS)
+            .into_par_iter()
+            .map(|chunk| {
+                let mut sums = vec![0.0f64; n_bins];
+                let mut counts = vec![0usize; n_bins];
+                for p in (chunk..n).step_by(N_CHUNKS) {
+                    let pi = grid.pts[p];
+                    let a1 = pv1[p];
+                    let a2 = pv2[p];
+                    let c = grid.cell_of[p] as usize;
+                    let (_, end, ref nbrs) = grid.cells[c];
+                    for q in (p + 1)..end {
+                        let pj = grid.pts[q];
+                        let d = (pj.0 - pi.0, pj.1 - pi.1, pj.2 - pi.2);
+                        let d2 = d.0 * d.0 + d.1 * d.1 + d.2 * d.2;
+                        if let Some((idx, _)) =
+                            classify_d2(d, d2, max_lag2_slack, bins, n_bins, dir, false)
+                        {
+                            sums[idx] += (a1 - pv1[q]) * (a2 - pv2[q]);
+                            counts[idx] += 1;
+                        }
+                    }
+                    for &c2 in nbrs {
+                        let (s2, e2, _) = grid.cells[c2];
+                        for q in s2..e2 {
+                            let pj = grid.pts[q];
+                            let d = (pj.0 - pi.0, pj.1 - pi.1, pj.2 - pi.2);
+                            let d2 = d.0 * d.0 + d.1 * d.1 + d.2 * d.2;
+                            if let Some((idx, _)) =
+                                classify_d2(d, d2, max_lag2_slack, bins, n_bins, dir, false)
+                            {
+                                sums[idx] += (a1 - pv1[q]) * (a2 - pv2[q]);
+                                counts[idx] += 1;
+                            }
+                        }
+                    }
+                }
+                (sums, counts)
+            })
+            .collect();
+        let mut sums = vec![0.0f64; n_bins];
+        let mut counts = vec![0usize; n_bins];
+        for (cs, cc) in &partials {
+            for b in 0..n_bins {
+                sums[b] += cs[b];
+                counts[b] += cc[b];
+            }
+        }
+        return (sums, counts);
+    }
+
+    let n = tails.len();
+    let partials: Vec<(Vec<f64>, Vec<usize>)> = (0..N_CHUNKS)
+        .into_par_iter()
+        .map(|chunk| {
+            let mut sums = vec![0.0f64; n_bins];
+            let mut counts = vec![0usize; n_bins];
+            for i in (chunk..n).step_by(N_CHUNKS) {
+                let pi = tails[i];
+                let a1 = v1[i];
+                let a2 = v2[i];
+                for j in (i + 1)..n {
+                    let pj = tails[j];
+                    let d = (pj.0 - pi.0, pj.1 - pi.1, pj.2 - pi.2);
+                    let d2 = d.0 * d.0 + d.1 * d.1 + d.2 * d.2;
+                    if let Some((idx, _)) =
+                        classify_d2(d, d2, max_lag2_slack, bins, n_bins, dir, false)
+                    {
+                        sums[idx] += (a1 - v1[j]) * (a2 - v2[j]);
+                        counts[idx] += 1;
+                    }
+                }
+            }
+            (sums, counts)
+        })
+        .collect();
+    let mut sums = vec![0.0f64; n_bins];
+    let mut counts = vec![0usize; n_bins];
+    for (cs, cc) in &partials {
+        for b in 0..n_bins {
+            sums[b] += cs[b];
+            counts[b] += cc[b];
+        }
+    }
+    (sums, counts)
+}
+
+#[inline]
+fn sum_sq_diff_4(a: &[f64], b: &[f64]) -> f64 {
+    let mut s = [0.0f64; 4];
+    let ac = a.chunks_exact(4);
+    let bc = b.chunks_exact(4);
+    let ar = ac.remainder();
+    let br = bc.remainder();
+    for (x, y) in ac.zip(bc) {
+        let d0 = x[0] - y[0];
+        let d1 = x[1] - y[1];
+        let d2 = x[2] - y[2];
+        let d3 = x[3] - y[3];
+        s[0] += d0 * d0;
+        s[1] += d1 * d1;
+        s[2] += d2 * d2;
+        s[3] += d3 * d3;
+    }
+    let mut tail = 0.0f64;
+    for (&x, &y) in ar.iter().zip(br) {
+        let d = x - y;
+        tail += d * d;
+    }
+    ((s[0] + s[1]) + (s[2] + s[3])) + tail
+}
+
+#[inline]
+fn sum_cross_diff_4(a1: &[f64], b1: &[f64], a2: &[f64], b2: &[f64]) -> f64 {
+    let mut s = [0.0f64; 4];
+    let c1a = a1.chunks_exact(4);
+    let c1b = b1.chunks_exact(4);
+    let c2a = a2.chunks_exact(4);
+    let c2b = b2.chunks_exact(4);
+    let r1a = c1a.remainder();
+    let r1b = c1b.remainder();
+    let r2a = c2a.remainder();
+    let r2b = c2b.remainder();
+    for (((x1, y1), x2), y2) in c1a.zip(c1b).zip(c2a).zip(c2b) {
+        s[0] += (x1[0] - y1[0]) * (x2[0] - y2[0]);
+        s[1] += (x1[1] - y1[1]) * (x2[1] - y2[1]);
+        s[2] += (x1[2] - y1[2]) * (x2[2] - y2[2]);
+        s[3] += (x1[3] - y1[3]) * (x2[3] - y2[3]);
+    }
+    let mut tail = 0.0f64;
+    for (((&x1, &y1), &x2), &y2) in r1a.iter().zip(r1b).zip(r2a).zip(r2b) {
+        tail += (x1 - y1) * (x2 - y2);
+    }
+    ((s[0] + s[1]) + (s[2] + s[3])) + tail
+}
+
+fn grid_offsets(
+    geometry: &Geometry,
+    bins: &LagBins,
+    n_bins: usize,
+    dir: Option<&Cone>,
+) -> Vec<([i64; 3], usize, f64)> {
+    let reach: [i64; 3] = std::array::from_fn(|a| {
+        ((bins.max_lag / geometry.size[a]).floor() as i64).min(geometry.count[a] as i64 - 1)
+    });
+    let frame = block_frame(geometry.rotation).transpose();
+    let mut offsets = Vec::new();
+    for dk in 0..=reach[2] {
+        for dj in -reach[1]..=reach[1] {
+            for di in -reach[0]..=reach[0] {
+                if dk == 0 && (dj < 0 || (dj == 0 && di <= 0)) {
+                    continue;
+                }
+                let local = [di, dj, dk];
+                let h = frame * Vector3::from_fn(|a, _| local[a] as f64 * geometry.size[a]);
+                let d = (h.x, h.y, h.z);
+                let dist = (d.0 * d.0 + d.1 * d.1 + d.2 * d.2).sqrt();
+                if let Some((bin, side)) = classify(d, dist, bins, n_bins, dir, false) {
+                    offsets.push((local, bin, side));
+                }
+            }
+        }
+    }
+    offsets
+}
+
+fn grid_sweep_scalar_direct(
+    geometry: &Geometry,
+    cells: &[u64],
+    values: &[f64],
+    bins: &LagBins,
+    n_bins: usize,
+    dir: Option<&Cone>,
+    estimator: Estimator,
+) -> (Vec<f64>, Vec<usize>) {
+    const LINES: i64 = 1024;
+    const N_CHUNKS: usize = 64;
+    let [nx, ny, nz] = geometry.count.map(|c| c as i64);
+    let offsets = grid_offsets(geometry, bins, n_bins, dir);
+    let slot = (cells.len() as u64 != geometry.cells()).then(|| {
+        let mut slot = vec![u32::MAX; geometry.cells() as usize];
+        for (row, &c) in cells.iter().enumerate() {
+            slot[c as usize] = row as u32;
+        }
+        slot
+    });
+    let blocks = ((ny * nz) as usize).div_ceil(LINES as usize);
+    let tasks = offsets.len() * blocks;
+    let n_chunks = tasks.min(N_CHUNKS);
+    let run_chunk = |chunk: usize| -> (Vec<f64>, Vec<usize>) {
+        let mut sums = vec![0.0f64; n_bins];
+        let mut counts = vec![0usize; n_bins];
+        for task in (chunk..tasks).step_by(n_chunks) {
+            let ([di, dj, dk], bin, _) = offsets[task / blocks];
+            let first = (task % blocks) as i64 * LINES;
+            let shift = di + nx * (dj + ny * dk);
+            let i_lo = (-di).max(0);
+            let i_hi = nx - di.max(0);
+            if i_lo >= i_hi {
+                continue;
+            }
+            let len = (i_hi - i_lo) as usize;
+            let mut bin_sum = 0.0f64;
+            let mut bin_count = 0usize;
+            match &slot {
+                None => {
+                    for line in first..(first + LINES).min(ny * nz) {
+                        let (j, k) = (line % ny, line / ny);
+                        if !(0..ny).contains(&(j + dj)) || !(0..nz).contains(&(k + dk)) {
+                            continue;
+                        }
+                        let tail0 = (i_lo + nx * line) as usize;
+                        let head0 = (tail0 as i64 + shift) as usize;
+                        let a = &values[tail0..tail0 + len];
+                        let b = &values[head0..head0 + len];
+                        match estimator {
+                            Estimator::Matheron => {
+                                bin_sum += sum_sq_diff_4(a, b);
+                            }
+                            Estimator::Madogram => {
+                                let mut acc = 0.0f64;
+                                for (&x, &y) in a.iter().zip(b) {
+                                    acc += (x - y).abs();
+                                }
+                                bin_sum += acc;
+                            }
+                            Estimator::CressieHawkins => {
+                                let mut acc = 0.0f64;
+                                for (&x, &y) in a.iter().zip(b) {
+                                    acc += (x - y).abs().sqrt();
+                                }
+                                bin_sum += acc;
+                            }
+                            Estimator::PairwiseRelative => {
+                                let mut acc = 0.0f64;
+                                for (&x, &y) in a.iter().zip(b) {
+                                    let p = x + y;
+                                    if p > 0.0 {
+                                        let d = x - y;
+                                        acc += 4.0 * d * d / (p * p);
+                                    }
+                                }
+                                bin_sum += acc;
+                            }
+                            _ => unreachable!(),
+                        }
+                        bin_count += len;
+                    }
+                }
+                Some(s) => {
+                    for line in first..(first + LINES).min(ny * nz) {
+                        let (j, k) = (line % ny, line / ny);
+                        if !(0..ny).contains(&(j + dj)) || !(0..nz).contains(&(k + dk)) {
+                            continue;
+                        }
+                        for i in i_lo..i_hi {
+                            let tail = (i + nx * line) as usize;
+                            let head = (tail as i64 + shift) as usize;
+                            let (st, sh) = (s[tail], s[head]);
+                            if st == u32::MAX || sh == u32::MAX {
+                                continue;
+                            }
+                            bin_sum += scalar_direct_term(
+                                values[st as usize],
+                                values[sh as usize],
+                                estimator,
+                            );
+                            bin_count += 1;
+                        }
+                    }
+                }
+            }
+            sums[bin] += bin_sum;
+            counts[bin] += bin_count;
+        }
+        (sums, counts)
+    };
+    let est_pairs = (offsets.len() as u64).saturating_mul(geometry.cells());
+    let partials: Vec<(Vec<f64>, Vec<usize>)> = if est_pairs < 500_000 || n_chunks <= 1 {
+        (0..n_chunks).map(run_chunk).collect()
+    } else {
+        (0..n_chunks).into_par_iter().map(run_chunk).collect()
+    };
+    let mut sums = vec![0.0f64; n_bins];
+    let mut counts = vec![0usize; n_bins];
+    for (cs, cc) in &partials {
+        for b in 0..n_bins {
+            sums[b] += cs[b];
+            counts[b] += cc[b];
+        }
+    }
+    (sums, counts)
+}
+
+fn grid_sweep_scalar_cross(
+    geometry: &Geometry,
+    cells: &[u64],
+    v1: &[f64],
+    v2: &[f64],
+    bins: &LagBins,
+    n_bins: usize,
+    dir: Option<&Cone>,
+) -> (Vec<f64>, Vec<usize>) {
+    const LINES: i64 = 1024;
+    const N_CHUNKS: usize = 64;
+    let [nx, ny, nz] = geometry.count.map(|c| c as i64);
+    let offsets = grid_offsets(geometry, bins, n_bins, dir);
+    let slot = (cells.len() as u64 != geometry.cells()).then(|| {
+        let mut slot = vec![u32::MAX; geometry.cells() as usize];
+        for (row, &c) in cells.iter().enumerate() {
+            slot[c as usize] = row as u32;
+        }
+        slot
+    });
+    let blocks = ((ny * nz) as usize).div_ceil(LINES as usize);
+    let tasks = offsets.len() * blocks;
+    let n_chunks = tasks.min(N_CHUNKS);
+    let run_chunk = |chunk: usize| -> (Vec<f64>, Vec<usize>) {
+        let mut sums = vec![0.0f64; n_bins];
+        let mut counts = vec![0usize; n_bins];
+        for task in (chunk..tasks).step_by(n_chunks) {
+            let ([di, dj, dk], bin, _) = offsets[task / blocks];
+            let first = (task % blocks) as i64 * LINES;
+            let shift = di + nx * (dj + ny * dk);
+            let i_lo = (-di).max(0);
+            let i_hi = nx - di.max(0);
+            if i_lo >= i_hi {
+                continue;
+            }
+            let len = (i_hi - i_lo) as usize;
+            let mut bin_sum = 0.0f64;
+            let mut bin_count = 0usize;
+            match &slot {
+                None => {
+                    for line in first..(first + LINES).min(ny * nz) {
+                        let (j, k) = (line % ny, line / ny);
+                        if !(0..ny).contains(&(j + dj)) || !(0..nz).contains(&(k + dk)) {
+                            continue;
+                        }
+                        let tail0 = (i_lo + nx * line) as usize;
+                        let head0 = (tail0 as i64 + shift) as usize;
+                        let a1 = &v1[tail0..tail0 + len];
+                        let b1 = &v1[head0..head0 + len];
+                        let a2 = &v2[tail0..tail0 + len];
+                        let b2 = &v2[head0..head0 + len];
+                        bin_sum += sum_cross_diff_4(a1, b1, a2, b2);
+                        bin_count += len;
+                    }
+                }
+                Some(s) => {
+                    for line in first..(first + LINES).min(ny * nz) {
+                        let (j, k) = (line % ny, line / ny);
+                        if !(0..ny).contains(&(j + dj)) || !(0..nz).contains(&(k + dk)) {
+                            continue;
+                        }
+                        for i in i_lo..i_hi {
+                            let tail = (i + nx * line) as usize;
+                            let head = (tail as i64 + shift) as usize;
+                            let (st, sh) = (s[tail], s[head]);
+                            if st == u32::MAX || sh == u32::MAX {
+                                continue;
+                            }
+                            let (t, h) = (st as usize, sh as usize);
+                            bin_sum += (v1[t] - v1[h]) * (v2[t] - v2[h]);
+                            bin_count += 1;
+                        }
+                    }
+                }
+            }
+            sums[bin] += bin_sum;
+            counts[bin] += bin_count;
+        }
+        (sums, counts)
+    };
+    let est_pairs = (offsets.len() as u64).saturating_mul(geometry.cells());
+    let partials: Vec<(Vec<f64>, Vec<usize>)> = if est_pairs < 500_000 || n_chunks <= 1 {
+        (0..n_chunks).map(run_chunk).collect()
+    } else {
+        (0..n_chunks).into_par_iter().map(run_chunk).collect()
+    };
+    let mut sums = vec![0.0f64; n_bins];
+    let mut counts = vec![0usize; n_bins];
+    for (cs, cc) in &partials {
+        for b in 0..n_bins {
+            sums[b] += cs[b];
+            counts[b] += cc[b];
+        }
+    }
+    (sums, counts)
+}
+
+fn collect_scalar(
+    bins: &LagBins,
+    sums: &[f64],
+    counts: &[usize],
+    estimator: Estimator,
+    scale: Scale,
+) -> Experimental {
+    let mut exp = Experimental {
+        lags: Vec::new(),
+        gammas: Vec::new(),
+        counts: Vec::new(),
+        covariances: None,
+    };
+    for (b, (&sum, &c)) in sums.iter().zip(counts).enumerate() {
+        if c == 0 {
+            continue;
+        }
+        let nf = c as f64;
+        let mean_term = sum / nf;
+        let gamma = match estimator {
+            Estimator::Matheron | Estimator::PairwiseRelative | Estimator::Madogram => {
+                mean_term / 2.0
+            }
+            Estimator::CressieHawkins => {
+                let denom = 0.457 + 0.494 / nf + 0.045 / (nf * nf);
+                0.5 * mean_term.powi(4) / denom
+            }
+            _ => unreachable!(),
+        };
+        exp.lags.push((b as f64 + 0.5) * bins.lag_width);
+        exp.gammas.push(gamma / scale.divisor);
+        exp.counts.push(c);
+    }
+    exp
+}
+
 #[allow(clippy::too_many_arguments)]
 fn point_sweep<F>(
     tails: &[(f64, f64, f64)],
@@ -669,20 +1456,71 @@ where
 {
     let slots = n_bins + near as usize;
     let n = tails.len();
-
-    // The O(n²) pair sweep runs over a *fixed* number of chunks, never one sized
-    // by the machine's core count: floating-point addition is not associative, so
-    // the summation order must be identical on any machine, at any thread count.
-    // Each chunk accumulates its own bins in a fixed order and the partials are
-    // merged sequentially in chunk-index order below.
-    //
-    // Row `i` does `n - i - 1` inner iterations, so contiguous chunks of `i`
-    // would carry wildly unequal work. Chunk `c` instead takes the strided rows
-    // `c, c + N_CHUNKS, c + 2·N_CHUNKS, …`, giving every chunk a near-equal mix
-    // of long and short rows; N_CHUNKS is comfortably above any plausible core
-    // count so the pool stays fed even where the balance is imperfect.
     const N_CHUNKS: usize = 64;
+    let max_lag2_slack = bins.max_lag * bins.max_lag * (1.0 + 1e-12);
 
+    if heads.is_none()
+        && frames.is_none()
+        && !near
+        && let Some(grid) = SpatialGrid::try_build(tails, bins.max_lag)
+    {
+        let n_cells = grid.cells.len();
+        let partials: Vec<(Vec<Moments>, Vec<usize>)> = (0..N_CHUNKS)
+            .into_par_iter()
+            .map(|chunk| {
+                let mut sums = vec![[0.0f64; 9]; slots];
+                let mut counts = vec![0usize; slots];
+                for c in (chunk..n_cells).step_by(N_CHUNKS) {
+                    let (start, end, ref nbrs) = grid.cells[c];
+                    for p in start..end {
+                        let pi = grid.pts[p];
+                        let oi = grid.orig[p];
+                        for q in (p + 1)..end {
+                            let pj = grid.pts[q];
+                            let d = (pj.0 - pi.0, pj.1 - pi.1, pj.2 - pi.2);
+                            let d2 = d.0 * d.0 + d.1 * d.1 + d.2 * d.2;
+                            if let Some((idx, side)) =
+                                classify_d2(d, d2, max_lag2_slack, bins, n_bins, dir, false)
+                            {
+                                add(&mut sums[idx], &terms(oi, grid.orig[q], side));
+                                counts[idx] += 1;
+                            }
+                        }
+                    }
+                    for &c2 in nbrs {
+                        let (s2, e2, _) = grid.cells[c2];
+                        for p in start..end {
+                            let pi = grid.pts[p];
+                            let oi = grid.orig[p];
+                            for q in s2..e2 {
+                                let pj = grid.pts[q];
+                                let d = (pj.0 - pi.0, pj.1 - pi.1, pj.2 - pi.2);
+                                let d2 = d.0 * d.0 + d.1 * d.1 + d.2 * d.2;
+                                if let Some((idx, side)) =
+                                    classify_d2(d, d2, max_lag2_slack, bins, n_bins, dir, false)
+                                {
+                                    add(&mut sums[idx], &terms(oi, grid.orig[q], side));
+                                    counts[idx] += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                (sums, counts)
+            })
+            .collect();
+        let mut sums = vec![[0.0f64; 9]; slots];
+        let mut counts = vec![0usize; slots];
+        for (chunk_sums, chunk_counts) in &partials {
+            for b in 0..slots {
+                add(&mut sums[b], &chunk_sums[b]);
+                counts[b] += chunk_counts[b];
+            }
+        }
+        return (sums, counts);
+    }
+
+    let near_lim2_slack = (0.5 * bins.lag_width).powi(2) * (1.0 + 1e-12);
     let partials: Vec<(Vec<Moments>, Vec<usize>)> = (0..N_CHUNKS)
         .into_par_iter()
         .map(|chunk| {
@@ -693,7 +1531,11 @@ where
                 let (others, first) = heads.map_or((tails, i + 1), |h| (h, 0));
                 for (j, pj) in others.iter().enumerate().skip(first) {
                     let world = (pj.0 - pi.0, pj.1 - pi.1, pj.2 - pi.2);
-                    let dist = (world.0 * world.0 + world.1 * world.1 + world.2 * world.2).sqrt();
+                    let d2 = world.0 * world.0 + world.1 * world.1 + world.2 * world.2;
+                    if d2 > max_lag2_slack && (!near || d2 > near_lim2_slack) {
+                        continue;
+                    }
+                    let dist = d2.sqrt();
                     if near && dist <= 0.5 * bins.lag_width {
                         add(&mut sums[n_bins], &terms(i, j, 0.0));
                         counts[n_bins] += 1;
@@ -718,7 +1560,6 @@ where
         })
         .collect();
 
-    // Sequential merge in chunk-index order — the deterministic fold.
     let mut sums = vec![[0.0f64; 9]; slots];
     let mut counts = vec![0usize; slots];
     for (chunk_sums, chunk_counts) in &partials {

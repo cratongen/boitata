@@ -1,5 +1,5 @@
 // Conditioning SpMM for a turning-bands latent Gaussian field (in-place on `field`),
-// using per-realization Gibbs data values `gibbs_data[b * n_data + d]`.
+// using per-realization site-major Gibbs data values `gibbs_data[d * batch + b]`.
 
 struct TbCondLatentParams {
     n_targets: u32,
@@ -26,10 +26,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let start = csr_offsets[i];
     let end = csr_offsets[i + 1u];
     let data_base = b * params.n_data;
+    let batch = params.batch;
     var rk = 0.0f;
     for (var j: u32 = start; j < end; j = j + 1u) {
         let d = csr_datums[j];
-        let residual = gibbs_data[data_base + d] - at_data[data_base + d];
+        let residual = gibbs_data[d * batch + b] - at_data[data_base + d];
         rk = fma(csr_weights[j], residual, rk);
     }
     let idx = b * params.n_targets + i;

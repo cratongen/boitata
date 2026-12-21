@@ -344,7 +344,7 @@ pub fn run_pgs_gpu(dev: Arc<GpuDevice>, input: &GpuPgsInput<'_>) -> Result<GpuPg
         let words_per_node = batch.div_ceil(4);
         let gibbs_keys_buf = dev.keys_buf(input.seed, start, batch, None);
         let mut encoder = dev.encoder("pgs-batch-encoder");
-        let (g_wx, g_wy) = fold_workgroups(batch.div_ceil(64));
+        let (g_wx, g_wy) = fold_workgroups(batch.div_ceil(32));
         let (t_wx, t_wz) = fold_workgroups(n_targets.div_ceil(64));
 
         for (f_idx, (field, (up, precision, bounds, _))) in

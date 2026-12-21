@@ -110,16 +110,17 @@ fn draw_truncated_f32(mean: f32, sd: f32, lo: f32, hi: f32, u: f32) -> f32 {
     return nudge_above_lo(y, lo, hi);
 }
 
-@compute @workgroup_size(64, 1, 1)
+@compute @workgroup_size(32, 1, 1)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let b = gid.x + gid.y * 4194240u;
-    if b >= params.batch {
+    let b = gid.x + gid.y * 2097120u;
+    let batch = params.batch;
+    if b >= batch {
         return;
     }
     let n_data = params.n_data;
-    let y_base = b * n_data;
     let key = keys[b];
 
+    // Site-major layout `out_y[i * batch + b]` gives coalesced warp loads/stores across `b`.
     if params.do_init != 0u {
         for (var i: u32 = 0u; i < n_data; i = i + 1u) {
             let bnd = bounds[i];
@@ -137,7 +138,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             } else {
                 init_y = 0.5f * (lo + hi);
             }
-            out_y[y_base + i] = nudge_above_lo(init_y, lo, hi);
+            out_y[i * batch + b] = nudge_above_lo(init_y, lo, hi);
         }
     }
 
@@ -152,16 +153,41 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let var_cond = 1.0f / pii;
             let sd = sqrt(var_cond);
             var sum = 0.0f;
-            for (var j: u32 = 0u; j < n_data; j = j + 1u) {
-                if j != i {
-                    sum = fma(prec_mat[row_base + j], out_y[y_base + j], sum);
-                }
+            var j: u32 = 0u;
+            var y_idx = b;
+            while j + 4u <= i {
+                sum = fma(prec_mat[row_base + j], out_y[y_idx], sum);
+                sum = fma(prec_mat[row_base + j + 1u], out_y[y_idx + batch], sum);
+                sum = fma(prec_mat[row_base + j + 2u], out_y[y_idx + 2u * batch], sum);
+                sum = fma(prec_mat[row_base + j + 3u], out_y[y_idx + 3u * batch], sum);
+                j = j + 4u;
+                y_idx = y_idx + 4u * batch;
+            }
+            while j < i {
+                sum = fma(prec_mat[row_base + j], out_y[y_idx], sum);
+                j = j + 1u;
+                y_idx = y_idx + batch;
+            }
+            j = i + 1u;
+            y_idx = j * batch + b;
+            while j + 4u <= n_data {
+                sum = fma(prec_mat[row_base + j], out_y[y_idx], sum);
+                sum = fma(prec_mat[row_base + j + 1u], out_y[y_idx + batch], sum);
+                sum = fma(prec_mat[row_base + j + 2u], out_y[y_idx + 2u * batch], sum);
+                sum = fma(prec_mat[row_base + j + 3u], out_y[y_idx + 3u * batch], sum);
+                j = j + 4u;
+                y_idx = y_idx + 4u * batch;
+            }
+            while j < n_data {
+                sum = fma(prec_mat[row_base + j], out_y[y_idx], sum);
+                j = j + 1u;
+                y_idx = y_idx + batch;
             }
             let mean = -sum * var_cond;
             let bnd = bounds[i];
             let r = philox4x32(vec4<u32>(i, iter, params.field_idx, 8u), key);
             let u = u32_to_unit_f32(r.x);
-            out_y[y_base + i] = draw_truncated_f32(mean, sd, bnd.x, bnd.y, u);
+            out_y[i * batch + b] = draw_truncated_f32(mean, sd, bnd.x, bnd.y, u);
         }
     }
 }

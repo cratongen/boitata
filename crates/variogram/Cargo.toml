@@ -16,6 +16,7 @@ rayon.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
+proptest.workspace = true
 serde_json.workspace = true
 rand.workspace = true
 rand_distr.workspace = true

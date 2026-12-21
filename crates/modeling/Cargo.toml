@@ -16,5 +16,8 @@ rayon.workspace = true
 variogram.workspace = true
 estimation.workspace = true
 
+[dev-dependencies]
+proptest.workspace = true
+
 [lints]
 workspace = true

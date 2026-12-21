@@ -16,6 +16,7 @@ transforms.workspace = true
 variogram.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 rand.workspace = true
 
 [lints]

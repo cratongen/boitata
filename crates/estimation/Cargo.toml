@@ -20,6 +20,7 @@ transforms.workspace = true
 arrow-array.workspace = true
 arrow-schema.workspace = true
 criterion.workspace = true
+proptest.workspace = true
 
 [[bench]]
 name = "estimation"

@@ -28,6 +28,7 @@ zune-jpeg.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
+proptest.workspace = true
 
 [[bench]]
 name = "parquet"

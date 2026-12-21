@@ -353,6 +353,7 @@ dependencies = [
  "i_overlay",
  "kiddo",
  "nalgebra",
+ "proptest",
  "rayon",
  "robust",
  "serde",
@@ -403,6 +404,7 @@ dependencies = [
  "flate2",
  "jpeg-encoder",
  "parquet",
+ "proptest",
  "rayon",
  "regex",
  "serde",
@@ -810,6 +812,7 @@ dependencies = [
 name = "drillholes"
 version = "0.7.3"
 dependencies = [
+ "proptest",
  "serde",
  "thiserror 1.0.69",
 ]
@@ -837,6 +840,7 @@ version = "0.7.3"
 dependencies = [
  "boitata-core",
  "kiddo",
+ "proptest",
  "rand 0.8.8",
  "rayon",
  "thiserror 1.0.69",
@@ -918,6 +922,7 @@ dependencies = [
  "boitata-core",
  "criterion",
  "nalgebra",
+ "proptest",
  "rayon",
  "serde",
  "thiserror 1.0.69",
@@ -1516,6 +1521,7 @@ dependencies = [
  "estimation",
  "kiddo",
  "nalgebra",
+ "proptest",
  "rand 0.8.8",
  "rayon",
  "thiserror 1.0.69",
@@ -2602,6 +2608,7 @@ dependencies = [
  "estimation",
  "nalgebra",
  "pprof",
+ "proptest",
  "rand 0.8.8",
  "rand_distr",
  "rayon",
@@ -2888,6 +2895,7 @@ dependencies = [
  "kiddo",
  "libm",
  "nalgebra",
+ "proptest",
  "rand 0.8.8",
  "rand_distr",
  "rayon",
@@ -2962,6 +2970,7 @@ dependencies = [
  "boitata-core",
  "criterion",
  "nalgebra",
+ "proptest",
  "rand 0.8.8",
  "rand_distr",
  "rayon",

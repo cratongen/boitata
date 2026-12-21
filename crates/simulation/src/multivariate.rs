@@ -182,6 +182,26 @@ pub fn multivariate(
     )
 }
 
+fn finish_realization(
+    rows: &[Vec<f64>],
+    factors: usize,
+    transform: &Decorrelation,
+    support: Option<&BlockSupport>,
+    trends: Option<&NodeTrends>,
+) -> Result<Vec<Vec<f64>>> {
+    let back = transform.back(rows);
+    (0..factors)
+        .map(|v| {
+            let values: Vec<f64> = back.iter().map(|r| r[v]).collect();
+            let values = with_trend(values, v, trends)?;
+            match support {
+                Some(s) => s.mean(&values),
+                None => Ok(values),
+            }
+        })
+        .collect()
+}
+
 /// As [`multivariate`] with at most `in_flight` realizations simulated at
 /// once (see [`crate::post::in_flight`]). The summaries do not depend on
 /// `in_flight`.
@@ -205,17 +225,7 @@ pub fn multivariate_bounded(
         let rows: Vec<Vec<f64>> = (0..nodes)
             .map(|i| columns.iter().map(|c| c[i]).collect())
             .collect();
-        let back = transform.back(&rows);
-        (0..factors)
-            .map(|v| {
-                let values: Vec<f64> = back.iter().map(|r| r[v]).collect();
-                let values = with_trend(values, v, trends)?;
-                match support {
-                    Some(s) => s.mean(&values),
-                    None => Ok(values),
-                }
-            })
-            .collect()
+        finish_realization(&rows, factors, transform, support, trends)
     })
 }
 
@@ -243,17 +253,7 @@ pub fn multivariate_batched(
                 let rows: Vec<Vec<f64>> = (0..nodes)
                     .map(|i| columns.iter().map(|c| c[kk][i]).collect())
                     .collect();
-                let back = transform.back(&rows);
-                (0..factors)
-                    .map(|v| {
-                        let values: Vec<f64> = back.iter().map(|r| r[v]).collect();
-                        let values = with_trend(values, v, trends)?;
-                        match support {
-                            Some(s) => s.mean(&values),
-                            None => Ok(values),
-                        }
-                    })
-                    .collect()
+                finish_realization(&rows, factors, transform, support, trends)
             })
             .collect()
     })

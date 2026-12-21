@@ -248,7 +248,7 @@ pub struct Rbf {
 }
 
 /// Polynomial basis at `p`: `[1]` for degree 0, `[1, x, y, z]` for degree 1.
-fn basis(p: &[f64; 3], degree: usize) -> Vec<f64> {
+pub(crate) fn basis(p: &[f64; 3], degree: usize) -> Vec<f64> {
     if degree == 0 {
         vec![1.0]
     } else {
@@ -258,7 +258,7 @@ fn basis(p: &[f64; 3], degree: usize) -> Vec<f64> {
 
 /// Directional derivative of [`basis`] along `m`. The constant term drops out,
 /// which is exactly why a derivative row says nothing about the field's level.
-fn dbasis(m: &[f64; 3], degree: usize) -> Vec<f64> {
+pub(crate) fn dbasis(m: &[f64; 3], degree: usize) -> Vec<f64> {
     if degree == 0 {
         vec![0.0]
     } else {
@@ -367,32 +367,14 @@ impl Rbf {
             )));
         }
 
-        let transform = match &spec.anisotropy {
-            Some(a) => Some(AnisoTransform::new(a)?),
-            None => None,
-        };
-        // Every constrained location, structural readings included: the
-        // normalization has to cover the whole system, not just its value rows.
-        let reduced_values: Vec<[f64; 3]> = set
-            .values
-            .iter()
-            .map(|v| reduce(transform.as_ref(), &v.at))
-            .collect();
-        let reduced_derivs: Vec<[f64; 3]> = set
-            .derivatives
-            .iter()
-            .map(|d| reduce(transform.as_ref(), &d.at))
-            .collect();
-        let (origin, scale) = normalization(&reduced_values, &reduced_derivs);
-
-        let centers: Vec<[f64; 3]> = reduced_values
-            .iter()
-            .map(|r| normalize(r, &origin, scale))
-            .collect();
-        let derivative_centers: Vec<[f64; 3]> = reduced_derivs
-            .iter()
-            .map(|r| normalize(r, &origin, scale))
-            .collect();
+        let transform = spec
+            .anisotropy
+            .as_ref()
+            .map(AnisoTransform::new)
+            .transpose()?;
+        let norm = normalize_constraints(set, transform.as_ref());
+        let (origin, scale, centers, derivative_centers) =
+            (norm.origin, norm.scale, norm.values, norm.derivs);
 
         // World → normalized. Points go through `reduce` then the shift and
         // scale; the linear part of that is what a *direction* transforms by.
@@ -617,6 +599,48 @@ pub(crate) fn normalize(p: &[f64; 3], origin: &[f64; 3], scale: f64) -> [f64; 3]
         (p[1] - origin[1]) / scale,
         (p[2] - origin[2]) / scale,
     ]
+}
+
+pub(crate) struct NormalizedConstraints {
+    pub origin: [f64; 3],
+    pub scale: f64,
+    pub reduced_values: Vec<[f64; 3]>,
+    pub reduced_derivs: Vec<[f64; 3]>,
+    pub values: Vec<[f64; 3]>,
+    pub derivs: Vec<[f64; 3]>,
+}
+
+pub(crate) fn normalize_constraints(
+    set: &ConstraintSet,
+    transform: Option<&AnisoTransform>,
+) -> NormalizedConstraints {
+    let reduced_values: Vec<[f64; 3]> = set
+        .values
+        .iter()
+        .map(|v| reduce(transform, &v.at))
+        .collect();
+    let reduced_derivs: Vec<[f64; 3]> = set
+        .derivatives
+        .iter()
+        .map(|d| reduce(transform, &d.at))
+        .collect();
+    let (origin, scale) = normalization(&reduced_values, &reduced_derivs);
+    let values = reduced_values
+        .iter()
+        .map(|r| normalize(r, &origin, scale))
+        .collect();
+    let derivs = reduced_derivs
+        .iter()
+        .map(|r| normalize(r, &origin, scale))
+        .collect();
+    NormalizedConstraints {
+        origin,
+        scale,
+        reduced_values,
+        reduced_derivs,
+        values,
+        derivs,
+    }
 }
 
 /// Spread of the values, used to put the tolerances on a unit-free scale. Falls

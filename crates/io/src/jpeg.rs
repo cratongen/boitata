@@ -8,7 +8,7 @@ use arrow_array::types::Float64Type;
 use arrow_array::{Array, ArrayRef, Float64Array, RecordBatch};
 use arrow_cast::cast;
 use arrow_schema::DataType;
-use boitata_core::{BlockModel, Geometry, Layout};
+use boitata_core::{BlockModel, Geometry};
 use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
 use regex::Regex;
 use zune_jpeg::JpegDecoder;
@@ -16,7 +16,7 @@ use zune_jpeg::zune_core::bytestream::ZCursor;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
 
-use crate::geotiff::{raster_geometry, raster_transform};
+use crate::geotiff::{raster_geometry, raster_transform, unescape_xml, validate_2d_raster};
 use crate::{Error, Result};
 
 fn bad(message: impl Into<String>) -> Error {
@@ -94,18 +94,10 @@ pub fn read_jpeg(path: impl AsRef<Path>) -> Result<BlockModel> {
         let srs = Regex::new(r"(?s)<SRS[^>]*>(.*?)</SRS>")?;
         model.crs = srs
             .captures(&text)
-            .map(|m| unescape(m[1].trim()))
+            .map(|m| unescape_xml(m[1].trim()))
             .filter(|s| !s.is_empty());
     }
     Ok(model)
-}
-
-fn unescape(s: &str) -> String {
-    s.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
 }
 
 /// Writes a 2D BlockModel (nz = 1) as a baseline JPEG with a `.jgw` world file:
@@ -116,18 +108,8 @@ fn unescape(s: &str) -> String {
 /// removed when the model has none.
 pub fn write_jpeg(path: impl AsRef<Path>, model: &BlockModel, quality: u8) -> Result<()> {
     let path = path.as_ref();
+    validate_2d_raster(model, Error::Jpeg)?;
     let g = model.geometry();
-    if g.count[2] != 1 {
-        return Err(bad("only 2D models (nz = 1) can be written"));
-    }
-    if matches!(model.layout(), Layout::SubBlocked { .. }) {
-        return Err(bad(
-            "sub-blocked models cannot be written; regularize first",
-        ));
-    }
-    if g.rotation[1] != 0.0 || g.rotation[2] != 0.0 {
-        return Err(bad("only an azimuth rotation can be written"));
-    }
     if !(1..=100).contains(&quality) {
         return Err(bad("quality must be from 1 to 100"));
     }

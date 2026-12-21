@@ -555,51 +555,7 @@ impl LatentFields {
         variograms: &[Variogram],
         bands: &TurningBandsParams,
     ) -> Result<Self> {
-        if data_locs.is_empty() {
-            return Err(SimError::InsufficientData("no conditioning data".into()));
-        }
-        if variograms.is_empty() {
-            return Err(invalid(
-                "the rule thresholds 0 fields but 0 variograms were given",
-            ));
-        }
-        if grid.is_empty() {
-            return Ok(Self {
-                systems: vec![],
-                machines: vec![],
-                which: vec![],
-                n_data: data_locs.len(),
-                n_fields: variograms.len(),
-                nodes: 0,
-                local: None,
-            });
-        }
-        let mut systems = Vec::new();
-        let mut machines = Vec::new();
-        let mut reps: Vec<&Variogram> = Vec::new();
-        let mut which = Vec::with_capacity(variograms.len());
-        for vg in variograms {
-            let group = reps.iter().position(|r| same_variogram(r, vg));
-            let group = match group {
-                Some(group) => group,
-                None => {
-                    systems.push(GibbsSystem::new(data_locs, vg)?);
-                    machines.push(FieldMachine::new(data_locs, grid, vg, bands)?);
-                    reps.push(vg);
-                    reps.len() - 1
-                }
-            };
-            which.push(group);
-        }
-        Ok(Self {
-            systems,
-            machines,
-            which,
-            n_data: data_locs.len(),
-            n_fields: variograms.len(),
-            nodes: grid.len(),
-            local: None,
-        })
+        Self::build(data_locs, grid, variograms, bands, None)
     }
 
     /// As [`Self::new`], for a local anisotropy with one entry per grid node.
@@ -616,6 +572,16 @@ impl LatentFields {
         bands: &TurningBandsParams,
         local: &LocalAnisotropy,
     ) -> Result<Self> {
+        Self::build(data_locs, grid, variograms, bands, Some(local))
+    }
+
+    fn build(
+        data_locs: &[(f64, f64, f64)],
+        grid: &[(f64, f64, f64)],
+        variograms: &[Variogram],
+        bands: &TurningBandsParams,
+        local: Option<&LocalAnisotropy>,
+    ) -> Result<Self> {
         if data_locs.is_empty() {
             return Err(SimError::InsufficientData("no conditioning data".into()));
         }
@@ -624,7 +590,7 @@ impl LatentFields {
                 "the rule thresholds 0 fields but 0 variograms were given",
             ));
         }
-        if local.len() != grid.len() {
+        if local.is_some_and(|l| l.len() != grid.len()) {
             return Err(invalid("one local anisotropy per grid node"));
         }
         if grid.is_empty() {
@@ -638,19 +604,27 @@ impl LatentFields {
                 local: None,
             });
         }
-        let at_data = local.at(data_locs);
-        let data_aniso: Vec<Anisotropy> = (0..data_locs.len())
-            .map(|i| at_data.anisotropy(i))
-            .collect();
-        let mut systems = Vec::new();
-        let mut reps = Vec::new();
+        let data_aniso = local.map(|l| {
+            let at_data = l.at(data_locs);
+            (0..data_locs.len())
+                .map(|i| at_data.anisotropy(i))
+                .collect::<Vec<Anisotropy>>()
+        });
+        let (mut systems, mut machines, mut reps) = (Vec::new(), Vec::new(), Vec::new());
         let mut which = Vec::with_capacity(variograms.len());
         for vg in variograms {
-            let group = reps.iter().position(|r| same_variogram(r, vg));
-            let group = match group {
+            let group = match reps.iter().position(|r| same_variogram(r, vg)) {
                 Some(group) => group,
                 None => {
-                    systems.push(GibbsSystem::with_anisotropy(data_locs, vg, &data_aniso)?);
+                    match &data_aniso {
+                        Some(da) => {
+                            systems.push(GibbsSystem::with_anisotropy(data_locs, vg, da)?);
+                        }
+                        None => {
+                            systems.push(GibbsSystem::new(data_locs, vg)?);
+                            machines.push(FieldMachine::new(data_locs, grid, vg, bands)?);
+                        }
+                    }
                     reps.push(vg.clone());
                     reps.len() - 1
                 }
@@ -659,15 +633,15 @@ impl LatentFields {
         }
         Ok(Self {
             systems,
-            machines: vec![],
+            machines,
             which,
             n_data: data_locs.len(),
             n_fields: variograms.len(),
             nodes: grid.len(),
-            local: Some(PreparedLocal {
+            local: local.map(|l| PreparedLocal {
                 locs: data_locs.to_vec(),
                 variograms: reps,
-                anisotropy: local.clone(),
+                anisotropy: l.clone(),
                 search: bands.search.clone(),
             }),
         })

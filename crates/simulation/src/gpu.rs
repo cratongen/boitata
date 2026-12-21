@@ -480,8 +480,7 @@ pub(crate) fn categorical_summary_from_gpu(
 
 /// Runs Shared-Path SGS on GPU with wave-scheduled coalesced draws and on-GPU
 /// summary accumulation.
-#[cfg(feature = "gpu")]
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, unused_variables)]
 pub fn sgs_shared_gpu_summary(
     data_locs: &[(f64, f64, f64)],
     data_vals: &[f64],
@@ -496,189 +495,135 @@ pub fn sgs_shared_gpu_summary(
     options: &ContinuousOptions,
     memory: u64,
 ) -> Result<ContinuousSummary> {
-    use boitata_gpu::GpuDevice;
-    use boitata_gpu::accumulators::DomainTable;
-    use boitata_gpu::shared::{GpuCollocated, GpuSgsSharedInput, run_sgs_shared_gpu};
-    use estimation::search::SearchTree;
-    use rayon::prelude::*;
-
-    use crate::lattice::{Template, default_levels, multigrid_path};
-    use crate::sgs::{Transforms, check, data, tree};
-    use crate::shared::{Context, Plan, datum_nodes, fallback, plan};
-
-    if n == 0 {
-        return Err(SimError::InvalidParameters(
-            "need at least one realization".into(),
-        ));
-    }
-    if let Some(why) = sgs_gpu_unsupported(shared.search, options, false, false, false) {
-        return Err(SimError::InvalidParameters(format!(
-            "GPU SGS does not yet support {why}"
-        )));
-    }
-    options.keep.validate(n)?;
-    let lattice = shared.lattice;
-    let n_nodes = lattice.len();
-    if data_locs.len() != data_vals.len() {
-        return Err(SimError::InvalidParameters("data length mismatch".into()));
-    }
-    if data_locs.is_empty() {
-        return Err(SimError::InsufficientData("no conditioning data".into()));
-    }
-    if shared.search.is_empty() {
-        return Err(SimError::InvalidParameters(
-            "need at least one search".into(),
-        ));
-    }
-    check(domains, data_locs.len(), n_nodes)?;
-    if local.is_some_and(|l| l.len() != n_nodes) {
-        return Err(SimError::InvalidParameters(
-            "one local anisotropy per grid node".into(),
-        ));
-    }
-    if collocated
-        .is_some_and(|c| c.scores.is_empty() || c.scores.iter().any(|r| r.len() != n_nodes))
-    {
-        return Err(SimError::InvalidParameters(
-            "one secondary value per node".into(),
-        ));
-    }
-
-    let dev = GpuDevice::global().map_err(|e| SimError::Gpu(e.to_string()))?;
-    let vg_nscore = &crate::sgs::unit_sill(vg_nscore);
-    let holes = crate::holes(data_holes, data_locs.len())?;
-    let transforms = Transforms::fit(data_vals, data_weights, domains.map(|d| d.0), None)?;
-    let samples = data(data_locs, data_vals, holes, domains.map(|d| d.0));
-    let trees: Vec<SearchTree> = shared
-        .search
-        .iter()
-        .map(|s| tree(&samples, s, vg_nscore, local))
-        .collect();
-    let templates = match local {
-        None => trees
-            .iter()
-            .zip(shared.search)
-            .map(|(t, s)| Template::new(lattice, t.frame(), s.radius))
-            .collect::<Result<Vec<_>>>()?,
-        Some(local) => {
-            let scale = local.scales.iter().copied().reduce(f64::max).unwrap_or(1.0);
-            let frame = trees[0].frame();
-            shared
-                .search
-                .iter()
-                .map(|s| Template::new(lattice, frame, s.radius * scale))
-                .collect::<Result<Vec<_>>>()?
-        }
-    };
-    let top = shared
-        .levels
-        .unwrap_or_else(|| default_levels(lattice, &templates[0]));
-    let on_datum = datum_nodes(lattice, data_locs, domains);
-    let mut skip = vec![false; n_nodes];
-    for &(m, _) in &on_datum {
-        skip[m] = true;
-    }
-    let (path, rank) = multigrid_path(lattice, top, shared.seed, &skip)?;
-    drop(skip);
-
-    let sill = vg_nscore.total_sill();
-    let ctx = Context {
-        fallback: fallback(&samples, shared.search, vg_nscore, local),
-        lattice,
-        samples,
-        scores: transforms.scores.clone(),
-        trees,
-        templates,
-        search: shared.search,
-        vg: vg_nscore,
-        node_domains: domains.map(|d| d.1),
-        rank,
-        marginal: if collocated.is_some() { sill } else { 1.0 },
-        local,
-    };
-
-    let plans: Vec<Plan> = path
-        .par_iter()
-        .map(|&m| plan(&ctx, m as usize))
-        .collect::<Result<_>>()?;
-    let gpu_waves = build_sgs_gpu_waves(&path, &ctx.rank, &plans);
-
-    let tables: Vec<DomainTable> = transforms
-        .domains
-        .iter()
-        .map(|opt| domain_table(opt.as_ref()))
-        .collect();
-
-    let on_datum_gpu: Vec<(u32, f32)> = on_datum
-        .iter()
-        .map(|&(m, k)| (m as u32, data_vals[k] as f32))
-        .collect();
-    let coll_flat: Vec<f32> = collocated
-        .map(|c| {
-            c.scores
-                .iter()
-                .flat_map(|row| row.iter().map(|&v| v as f32))
-                .collect()
-        })
-        .unwrap_or_default();
-    let gpu_collocated = collocated.map(|c| GpuCollocated {
-        scores: &coll_flat,
-        rows: c.scores.len(),
-        correlation: c.correlation as f32,
-        sill: sill as f32,
-    });
-
-    let kept_indices = options.keep.kept(n);
-    let input = GpuSgsSharedInput {
-        n_nodes,
-        waves: &gpu_waves,
-        target_domains: domains.map(|d| d.1),
-        tables: &tables,
-        on_datum: &on_datum_gpu,
-        collocated: gpu_collocated,
-        n_realizations: n,
-        seed: shared.seed,
-        cutoffs: &options.cutoffs,
-        keep_indices: &kept_indices,
-        max_batch: 0,
-        memory_budget: memory,
-    };
-
-    let out = run_sgs_shared_gpu(dev, &input).map_err(|e| SimError::Gpu(e.to_string()))?;
-    Ok(continuous_summary_from_gpu(
-        n,
-        options.cutoffs.clone(),
-        out.summary,
-        kept_indices,
-        out.kept,
-    ))
-}
-
-#[cfg(not(feature = "gpu"))]
-#[allow(clippy::too_many_arguments)]
-pub fn sgs_shared_gpu_summary(
-    _data_locs: &[(f64, f64, f64)],
-    _data_vals: &[f64],
-    _data_weights: Option<&[f64]>,
-    _data_holes: Option<&[u32]>,
-    _domains: Option<Domains<'_>>,
-    _vg_nscore: &Variogram,
-    _shared: &SharedSgs<'_>,
-    _n: usize,
-    _collocated: Option<&Collocated<'_>>,
-    _local: Option<&LocalAnisotropy>,
-    _options: &ContinuousOptions,
-    _memory: u64,
-) -> Result<ContinuousSummary> {
-    Err(SimError::Gpu(
+    #[cfg(not(feature = "gpu"))]
+    return Err(SimError::Gpu(
         "GPU support is not compiled in (enable the `gpu` feature)".into(),
-    ))
+    ));
+    #[cfg(feature = "gpu")]
+    {
+        use boitata_gpu::GpuDevice;
+        use boitata_gpu::accumulators::DomainTable;
+        use boitata_gpu::shared::{GpuCollocated, GpuSgsSharedInput, run_sgs_shared_gpu};
+        use rayon::prelude::*;
+
+        use crate::sgs::{Transforms, check, data};
+        use crate::shared::{Context, Plan, plan};
+
+        if n == 0 {
+            return Err(SimError::InvalidParameters(
+                "need at least one realization".into(),
+            ));
+        }
+        if let Some(why) = sgs_gpu_unsupported(shared.search, options, false, false, false) {
+            return Err(SimError::InvalidParameters(format!(
+                "GPU SGS does not yet support {why}"
+            )));
+        }
+        options.keep.validate(n)?;
+        let n_nodes = shared.lattice.len();
+        if data_locs.len() != data_vals.len() {
+            return Err(SimError::InvalidParameters("data length mismatch".into()));
+        }
+        if data_locs.is_empty() {
+            return Err(SimError::InsufficientData("no conditioning data".into()));
+        }
+        if shared.search.is_empty() {
+            return Err(SimError::InvalidParameters(
+                "need at least one search".into(),
+            ));
+        }
+        check(domains, data_locs.len(), n_nodes)?;
+        if local.is_some_and(|l| l.len() != n_nodes) {
+            return Err(SimError::InvalidParameters(
+                "one local anisotropy per grid node".into(),
+            ));
+        }
+        if collocated
+            .is_some_and(|c| c.scores.is_empty() || c.scores.iter().any(|r| r.len() != n_nodes))
+        {
+            return Err(SimError::InvalidParameters(
+                "one secondary value per node".into(),
+            ));
+        }
+
+        let dev = GpuDevice::global().map_err(|e| SimError::Gpu(e.to_string()))?;
+        let vg_nscore = &crate::sgs::unit_sill(vg_nscore);
+        let holes = crate::holes(data_holes, data_locs.len())?;
+        let transforms = Transforms::fit(data_vals, data_weights, domains.map(|d| d.0), None)?;
+        let samples = data(data_locs, data_vals, holes, domains.map(|d| d.0));
+        let sill = vg_nscore.total_sill();
+        let (ctx, path, on_datum) = Context::build(
+            shared,
+            data_locs,
+            samples,
+            transforms.scores.clone(),
+            vg_nscore,
+            domains,
+            if collocated.is_some() { sill } else { 1.0 },
+            local,
+        )?;
+
+        let plans: Vec<Plan> = path
+            .par_iter()
+            .map(|&m| plan(&ctx, m as usize))
+            .collect::<Result<_>>()?;
+        let gpu_waves = build_sgs_gpu_waves(&path, &ctx.rank, &plans);
+
+        let tables: Vec<DomainTable> = transforms
+            .domains
+            .iter()
+            .map(|opt| domain_table(opt.as_ref()))
+            .collect();
+
+        let on_datum_gpu: Vec<(u32, f32)> = on_datum
+            .iter()
+            .map(|&(m, k)| (m as u32, data_vals[k] as f32))
+            .collect();
+        let coll_flat: Vec<f32> = collocated
+            .map(|c| {
+                c.scores
+                    .iter()
+                    .flat_map(|row| row.iter().map(|&v| v as f32))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let gpu_collocated = collocated.map(|c| GpuCollocated {
+            scores: &coll_flat,
+            rows: c.scores.len(),
+            correlation: c.correlation as f32,
+            sill: sill as f32,
+        });
+
+        let kept_indices = options.keep.kept(n);
+        let input = GpuSgsSharedInput {
+            n_nodes,
+            waves: &gpu_waves,
+            target_domains: domains.map(|d| d.1),
+            tables: &tables,
+            on_datum: &on_datum_gpu,
+            collocated: gpu_collocated,
+            n_realizations: n,
+            seed: shared.seed,
+            cutoffs: &options.cutoffs,
+            keep_indices: &kept_indices,
+            max_batch: 0,
+            memory_budget: memory,
+        };
+
+        let out = run_sgs_shared_gpu(dev, &input).map_err(|e| SimError::Gpu(e.to_string()))?;
+        Ok(continuous_summary_from_gpu(
+            n,
+            options.cutoffs.clone(),
+            out.summary,
+            kept_indices,
+            out.kept,
+        ))
+    }
 }
 
 /// Runs Shared-Path SIS on GPU with wave-scheduled packed-u32 indicator draws
 /// and on-GPU categorical summary accumulation.
-#[cfg(feature = "gpu")]
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, unused_variables)]
 pub fn sis_shared_gpu_summary(
     data_locs: &[(f64, f64, f64)],
     data_cats: &[usize],
@@ -691,269 +636,168 @@ pub fn sis_shared_gpu_summary(
     keep: &Keep,
     memory: u64,
 ) -> Result<CategoricalSummary> {
-    use boitata_gpu::GpuDevice;
-    use boitata_gpu::shared::{GpuSisSharedInput, GpuSisWave, run_sis_shared_gpu};
-    use estimation::krige::{Kind, krige};
-    use rayon::prelude::*;
+    #[cfg(not(feature = "gpu"))]
+    return Err(SimError::Gpu(
+        "GPU support is not compiled in (enable the `gpu` feature)".into(),
+    ));
+    #[cfg(feature = "gpu")]
+    {
+        use boitata_gpu::GpuDevice;
+        use boitata_gpu::shared::{GpuSisSharedInput, GpuSisWave, run_sis_shared_gpu};
+        use rayon::prelude::*;
 
-    use crate::shared::{Context, datum_nodes, fallback, located, neighbors, waves};
-    use crate::sis::{Inputs, inputs, variogram_groups};
+        use crate::shared::{Context, waves};
+        use crate::sis::{Inputs, inputs, plan_sis_node, variogram_groups};
 
-    if n == 0 {
-        return Err(SimError::InvalidParameters(
-            "need at least one realization".into(),
-        ));
-    }
-    if let Some(why) = sis_gpu_unsupported(shared.search, n_categories, false, false, false) {
-        return Err(SimError::InvalidParameters(format!(
-            "GPU SIS does not yet support {why}"
-        )));
-    }
-    keep.validate(n)?;
-    let [search] = shared.search else {
-        return Err(SimError::InvalidParameters("SIS takes one search".into()));
-    };
-
-    let dev = GpuDevice::global().map_err(|e| SimError::Gpu(e.to_string()))?;
-    let lattice = shared.lattice;
-    let n_nodes = lattice.len();
-    let Inputs {
-        samples,
-        means,
-        local,
-        marg,
-    } = inputs(
-        data_locs,
-        data_cats,
-        data_holes,
-        n_nodes,
-        n_categories,
-        variograms,
-        search,
-        proportions,
-    )?;
-
-    let vg = &variograms[0];
-    let trees = vec![crate::sgs::tree(&samples, search, vg, None)];
-    let templates = vec![crate::lattice::Template::new(
-        lattice,
-        trees[0].frame(),
-        search.radius,
-    )?];
-    let top = shared
-        .levels
-        .unwrap_or_else(|| crate::lattice::default_levels(lattice, &templates[0]));
-    let on_datum = datum_nodes(lattice, data_locs, None);
-    let mut skip = vec![false; n_nodes];
-    for &(m, _) in &on_datum {
-        skip[m] = true;
-    }
-    let (path, rank) = crate::lattice::multigrid_path(lattice, top, shared.seed, &skip)?;
-    drop(skip);
-
-    let ctx = Context {
-        fallback: fallback(&samples, shared.search, vg, None),
-        lattice,
-        samples,
-        scores: vec![],
-        trees,
-        templates,
-        search: shared.search,
-        vg,
-        node_domains: None,
-        rank,
-        local: None,
-        marginal: 0.0,
-    };
-    let kind = match local {
-        Some(_) => Kind::Simple { mean: 0.0 },
-        None => Kind::Ordinary,
-    };
-    let (reps, groups) = variogram_groups(variograms, false);
-    let n_groups = reps.len();
-    let mut cat_to_group = vec![0u32; n_categories];
-    for (g, members) in groups.iter().enumerate() {
-        for &c in members {
-            cat_to_group[c] = g as u32;
+        if n == 0 {
+            return Err(SimError::InvalidParameters(
+                "need at least one realization".into(),
+            ));
         }
-    }
-    let prior = |m: usize| -> &[f64] { local.as_ref().map_or(&marg, |rows| &rows[m]) };
+        if let Some(why) = sis_gpu_unsupported(shared.search, n_categories, false, false, false) {
+            return Err(SimError::InvalidParameters(format!(
+                "GPU SIS does not yet support {why}"
+            )));
+        }
+        keep.validate(n)?;
+        let [search] = shared.search else {
+            return Err(SimError::InvalidParameters("SIS takes one search".into()));
+        };
 
-    struct NodeSisPlan {
-        constant: Vec<f32>,
-        prior: Vec<f32>,
-        nodes: Vec<u32>,
-        valid: Vec<u32>,
-        weights: Vec<f32>,
-    }
+        let dev = GpuDevice::global().map_err(|e| SimError::Gpu(e.to_string()))?;
+        let n_nodes = shared.lattice.len();
+        let Inputs {
+            samples,
+            means,
+            local,
+            marg,
+        } = inputs(
+            data_locs,
+            data_cats,
+            data_holes,
+            n_nodes,
+            n_categories,
+            variograms,
+            search,
+            proportions,
+        )?;
 
-    let plans: Vec<NodeSisPlan> = path
-        .par_iter()
-        .map(|&m_u32| {
-            let m = m_u32 as usize;
-            let target = lattice.location(m);
-            let near = neighbors(&ctx, m);
-            let p = prior(m);
-            let prior_f32: Vec<f32> = p.iter().map(|&v| v as f32).collect();
-            if near.is_empty() {
-                return NodeSisPlan {
-                    constant: prior_f32.clone(),
-                    prior: prior_f32,
-                    nodes: vec![],
-                    valid: vec![0u32; n_groups],
-                    weights: vec![],
-                };
+        let (ctx, path, on_datum) = Context::build(
+            shared,
+            data_locs,
+            samples,
+            vec![],
+            &variograms[0],
+            None,
+            0.0,
+            None,
+        )?;
+        let (reps, groups) = variogram_groups(variograms, false);
+        let n_groups = reps.len();
+        let mut group = vec![0usize; n_categories];
+        for (g, members) in groups.iter().enumerate() {
+            for &c in members {
+                group[c] = g;
             }
-            let selected = located(&ctx, &near);
-            let grp_w: Vec<Option<Vec<f64>>> = reps
-                .iter()
-                .map(|&r| {
-                    krige(kind, &target, &selected, &variograms[r])
-                        .ok()
-                        .map(|e| e.weights)
-                })
-                .collect();
-            let mut constant = vec![0.0f32; n_categories];
-            for (c, value) in constant.iter_mut().enumerate() {
-                let g = cat_to_group[c] as usize;
-                let Some(w) = &grp_w[g] else {
-                    *value = p[c] as f32;
-                    continue;
-                };
-                let mut acc = 0.0;
-                for (&(_, is_node, i), &wj) in near.iter().zip(w) {
-                    let i = i as usize;
-                    let mean = match is_node {
-                        true => local.as_ref().map_or(0.0, |rows| rows[i][c]),
-                        false => means.get(i).map_or(0.0, |row| row[c]),
-                    };
-                    let on = !is_node && data_cats[i] == c;
-                    acc += wj * (f64::from(u8::from(on)) - mean);
-                }
-                if local.is_some() {
-                    acc += p[c];
-                }
-                *value = acc as f32;
-            }
-            let mut nodes = vec![];
-            let mut kept_j = vec![];
-            for (j, &(_, is_node, i)) in near.iter().enumerate() {
-                if is_node {
-                    nodes.push(i);
-                    kept_j.push(j);
-                }
-            }
-            let valid: Vec<u32> = grp_w.iter().map(|w| u32::from(w.is_some())).collect();
-            let mut flat_w = vec![0.0f32; kept_j.len() * n_groups];
-            for (pos, &j) in kept_j.iter().enumerate() {
-                for (g, w) in grp_w.iter().enumerate() {
-                    if let Some(w) = w {
-                        flat_w[pos * n_groups + g] = w[j] as f32;
+        }
+        let cat_to_group: Vec<u32> = group.iter().map(|&g| g as u32).collect();
+        let prior = |m: usize| -> &[f64] { local.as_ref().map_or(&marg, |rows| &rows[m]) };
+
+        let plans: Vec<_> = path
+            .par_iter()
+            .map(|&m| {
+                plan_sis_node(
+                    &ctx,
+                    m as usize,
+                    data_cats,
+                    variograms,
+                    &reps,
+                    &group,
+                    &means,
+                    local.as_deref(),
+                    prior(m as usize),
+                )
+            })
+            .collect();
+
+        let wave_groups = if path.is_empty() {
+            Vec::new()
+        } else {
+            waves(&path, &ctx.rank, |t| plans[t].nodes.iter().copied())
+        };
+        let gpu_waves: Vec<GpuSisWave> = wave_groups
+            .into_iter()
+            .map(|wgroup| {
+                let mut nodes = Vec::with_capacity(wgroup.len());
+                let mut offsets = Vec::with_capacity(wgroup.len() + 1);
+                let mut nbrs = Vec::new();
+                let mut constants = Vec::with_capacity(wgroup.len() * n_categories);
+                let mut priors = Vec::with_capacity(wgroup.len() * n_categories);
+                let mut group_valid = Vec::with_capacity(wgroup.len() * n_groups);
+                let mut weights = Vec::new();
+                offsets.push(0u32);
+                for t in wgroup {
+                    let m = path[t];
+                    nodes.push(m);
+                    let p = &plans[t];
+                    nbrs.extend_from_slice(&p.nodes);
+                    offsets.push(nbrs.len() as u32);
+                    constants.extend(p.constant.iter().map(|&v| v as f32));
+                    priors.extend(prior(m as usize).iter().map(|&v| v as f32));
+                    group_valid.extend(p.weights.iter().map(|w| u32::from(w.is_some())));
+                    for pos in 0..p.nodes.len() {
+                        for w in &p.weights {
+                            weights.push(w.as_ref().map_or(0.0, |v| v[pos] as f32));
+                        }
                     }
                 }
-            }
-            NodeSisPlan {
-                constant,
-                prior: prior_f32,
-                nodes,
-                valid,
-                weights: flat_w,
-            }
-        })
-        .collect();
+                GpuSisWave {
+                    nodes,
+                    offsets,
+                    nbrs,
+                    constants,
+                    priors,
+                    group_valid,
+                    weights,
+                }
+            })
+            .collect();
 
-    let wave_groups = if path.is_empty() {
-        Vec::new()
-    } else {
-        waves(&path, &ctx.rank, |t| plans[t].nodes.iter().copied())
-    };
-    let gpu_waves: Vec<GpuSisWave> = wave_groups
-        .into_iter()
-        .map(|group| {
-            let mut nodes = Vec::with_capacity(group.len());
-            let mut offsets = Vec::with_capacity(group.len() + 1);
-            let mut nbrs = Vec::new();
-            let mut constants = Vec::with_capacity(group.len() * n_categories);
-            let mut priors = Vec::with_capacity(group.len() * n_categories);
-            let mut group_valid = Vec::with_capacity(group.len() * n_groups);
-            let mut weights = Vec::new();
-            offsets.push(0u32);
-            for t in group {
-                nodes.push(path[t]);
-                let p = &plans[t];
-                nbrs.extend_from_slice(&p.nodes);
-                offsets.push(nbrs.len() as u32);
-                constants.extend_from_slice(&p.constant);
-                priors.extend_from_slice(&p.prior);
-                group_valid.extend_from_slice(&p.valid);
-                weights.extend_from_slice(&p.weights);
-            }
-            GpuSisWave {
-                nodes,
-                offsets,
-                nbrs,
-                constants,
-                priors,
-                group_valid,
-                weights,
-            }
-        })
-        .collect();
+        let on_datum_gpu: Vec<(u32, u8)> = on_datum
+            .iter()
+            .map(|&(m, k)| (m as u32, data_cats[k] as u8))
+            .collect();
+        let kept_indices = keep.kept(n);
+        let input = GpuSisSharedInput {
+            n_nodes,
+            n_categories,
+            n_groups,
+            cat_to_group: &cat_to_group,
+            waves: &gpu_waves,
+            on_datum: &on_datum_gpu,
+            n_realizations: n,
+            seed: shared.seed,
+            keep_indices: &kept_indices,
+            max_batch: 0,
+            memory_budget: memory,
+        };
 
-    let on_datum_gpu: Vec<(u32, u8)> = on_datum
-        .iter()
-        .map(|&(m, k)| (m as u32, data_cats[k] as u8))
-        .collect();
-    let kept_indices = keep.kept(n);
-    let input = GpuSisSharedInput {
-        n_nodes,
-        n_categories,
-        n_groups,
-        cat_to_group: &cat_to_group,
-        waves: &gpu_waves,
-        on_datum: &on_datum_gpu,
-        n_realizations: n,
-        seed: shared.seed,
-        keep_indices: &kept_indices,
-        max_batch: 0,
-        memory_budget: memory,
-    };
-
-    let out = run_sis_shared_gpu(dev, &input).map_err(|e| SimError::Gpu(e.to_string()))?;
-    Ok(categorical_summary_from_gpu(
-        n,
-        n_nodes,
-        n_categories,
-        &out.counts,
-        out.proportions,
-        kept_indices,
-        out.kept,
-    ))
-}
-
-#[cfg(not(feature = "gpu"))]
-#[allow(clippy::too_many_arguments)]
-pub fn sis_shared_gpu_summary(
-    _data_locs: &[(f64, f64, f64)],
-    _data_cats: &[usize],
-    _data_holes: Option<&[u32]>,
-    _n_categories: usize,
-    _variograms: &[Variogram],
-    _proportions: Option<(&[Vec<f64>], &[Vec<f64>])>,
-    _shared: &SharedSgs<'_>,
-    _n: usize,
-    _keep: &Keep,
-    _memory: u64,
-) -> Result<CategoricalSummary> {
-    Err(SimError::Gpu(
-        "GPU support is not compiled in (enable the `gpu` feature)".into(),
-    ))
+        let out = run_sis_shared_gpu(dev, &input).map_err(|e| SimError::Gpu(e.to_string()))?;
+        Ok(categorical_summary_from_gpu(
+            n,
+            n_nodes,
+            n_categories,
+            &out.counts,
+            out.proportions,
+            kept_indices,
+            out.kept,
+        ))
+    }
 }
 
 /// Runs Turning Bands on GPU with on-GPU summary accumulation and returns a
 /// [`ContinuousSummary`] matching CPU statistics.
-#[cfg(feature = "gpu")]
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, unused_variables)]
 pub fn turning_bands_gpu_summary(
     data_locs: &[(f64, f64, f64)],
     data_vals: &[f64],
@@ -967,141 +811,128 @@ pub fn turning_bands_gpu_summary(
     n: usize,
     options: &ContinuousOptions,
 ) -> Result<ContinuousSummary> {
-    use boitata_gpu::GpuDevice;
-    use boitata_gpu::accumulators::DomainTable;
-    use boitata_gpu::turning_bands::{GpuTurningBandsInput, run_turning_bands_gpu};
-
-    use crate::sgs::{Transforms, data};
-
-    if n == 0 {
-        return Err(SimError::InvalidParameters(
-            "need at least one realization".into(),
-        ));
-    }
-    if data_locs.len() != data_vals.len() {
-        return Err(SimError::InvalidParameters("data length mismatch".into()));
-    }
-    if data_locs.is_empty() {
-        return Err(SimError::InsufficientData("no conditioning data".into()));
-    }
-    if target_locs.is_empty() {
-        return Err(SimError::InvalidParameters("no targets".into()));
-    }
-    if let Some(why) =
-        turning_bands_gpu_unsupported(vg_nscore, params, options, false, false, false)
+    #[cfg(not(feature = "gpu"))]
+    return Err(SimError::Gpu(
+        "GPU support is not compiled in (enable the `gpu` feature)".into(),
+    ));
+    #[cfg(feature = "gpu")]
     {
-        return Err(SimError::InvalidParameters(format!(
-            "GPU turning bands does not yet support {why}"
-        )));
-    }
-    options.keep.validate(n)?;
+        use boitata_gpu::GpuDevice;
+        use boitata_gpu::accumulators::DomainTable;
+        use boitata_gpu::turning_bands::{GpuTurningBandsInput, run_turning_bands_gpu};
 
-    match (data_domains.is_some(), target_domains) {
-        (true, None) => {
+        use crate::sgs::{Transforms, data};
+
+        if n == 0 {
             return Err(SimError::InvalidParameters(
-                "the data have domains; give the targets' domains".into(),
+                "need at least one realization".into(),
             ));
         }
-        (false, Some(_)) => {
-            return Err(SimError::InvalidParameters(
-                "target domains need data domains".into(),
-            ));
+        if data_locs.len() != data_vals.len() {
+            return Err(SimError::InvalidParameters("data length mismatch".into()));
         }
-        (_, Some(d)) if d.len() != target_locs.len() => {
-            return Err(SimError::InvalidParameters("one domain per node".into()));
+        if data_locs.is_empty() {
+            return Err(SimError::InsufficientData("no conditioning data".into()));
         }
-        _ => {}
-    }
+        if target_locs.is_empty() {
+            return Err(SimError::InvalidParameters("no targets".into()));
+        }
+        if let Some(why) =
+            turning_bands_gpu_unsupported(vg_nscore, params, options, false, false, false)
+        {
+            return Err(SimError::InvalidParameters(format!(
+                "GPU turning bands does not yet support {why}"
+            )));
+        }
+        options.keep.validate(n)?;
 
-    let dev = GpuDevice::global().map_err(|e| SimError::Gpu(e.to_string()))?;
-    let holes = crate::holes(data_holes, data_locs.len())?;
-    let transforms = Transforms::fit(data_vals, data_weights, data_domains, None)?;
+        match (data_domains.is_some(), target_domains) {
+            (true, None) => {
+                return Err(SimError::InvalidParameters(
+                    "the data have domains; give the targets' domains".into(),
+                ));
+            }
+            (false, Some(_)) => {
+                return Err(SimError::InvalidParameters(
+                    "target domains need data domains".into(),
+                ));
+            }
+            (_, Some(d)) if d.len() != target_locs.len() => {
+                return Err(SimError::InvalidParameters("one domain per node".into()));
+            }
+            _ => {}
+        }
 
-    if let Some(doms) = target_domains {
-        for &code in doms {
-            if transforms
-                .domains
-                .get(code as usize)
-                .and_then(Option::as_ref)
-                .is_none()
-            {
-                return Err(SimError::InvalidParameters(format!(
-                    "domain {code} has no samples"
-                )));
+        let dev = GpuDevice::global().map_err(|e| SimError::Gpu(e.to_string()))?;
+        let holes = crate::holes(data_holes, data_locs.len())?;
+        let transforms = Transforms::fit(data_vals, data_weights, data_domains, None)?;
+
+        if let Some(doms) = target_domains {
+            for &code in doms {
+                if transforms
+                    .domains
+                    .get(code as usize)
+                    .and_then(Option::as_ref)
+                    .is_none()
+                {
+                    return Err(SimError::InvalidParameters(format!(
+                        "domain {code} has no samples"
+                    )));
+                }
             }
         }
+
+        let tables: Vec<DomainTable> = transforms
+            .domains
+            .iter()
+            .map(|opt| domain_table(opt.as_ref()))
+            .collect();
+
+        let (lo, hi, origin) = joint_bounds(data_locs, target_locs);
+        let data_scores: Vec<f32> = transforms.scores.iter().map(|&s| s as f32).collect();
+        let samples = data(data_locs, data_vals, holes, data_domains);
+        let prep = prepare_tb_field(
+            lo,
+            hi,
+            origin,
+            data_locs,
+            target_locs,
+            target_domains,
+            &samples,
+            vg_nscore,
+            &params.search,
+            params.step,
+        )?;
+
+        let kept_indices = options.keep.kept(n);
+        let input = GpuTurningBandsInput {
+            corners: prep.corners,
+            data_pts: &prep.data_pts,
+            data_scores: &data_scores,
+            target_pts: &prep.target_pts,
+            target_domains,
+            conditioning: &prep.conditioning,
+            tables: &tables,
+            structures: &prep.structures,
+            n_bands: params.n_bands,
+            nugget: prep.nugget,
+            n_realizations: n,
+            seed: params.seed,
+            cutoffs: &options.cutoffs,
+            keep_indices: &kept_indices,
+            max_batch: 0,
+            memory_budget: params.memory,
+        };
+
+        let out = run_turning_bands_gpu(dev, &input).map_err(|e| SimError::Gpu(e.to_string()))?;
+        Ok(continuous_summary_from_gpu(
+            n,
+            options.cutoffs.clone(),
+            out.summary,
+            kept_indices,
+            out.kept,
+        ))
     }
-
-    let tables: Vec<DomainTable> = transforms
-        .domains
-        .iter()
-        .map(|opt| domain_table(opt.as_ref()))
-        .collect();
-
-    let (lo, hi, origin) = joint_bounds(data_locs, target_locs);
-    let data_scores: Vec<f32> = transforms.scores.iter().map(|&s| s as f32).collect();
-    let samples = data(data_locs, data_vals, holes, data_domains);
-    let prep = prepare_tb_field(
-        lo,
-        hi,
-        origin,
-        data_locs,
-        target_locs,
-        target_domains,
-        &samples,
-        vg_nscore,
-        &params.search,
-        params.step,
-    )?;
-
-    let kept_indices = options.keep.kept(n);
-    let input = GpuTurningBandsInput {
-        corners: prep.corners,
-        data_pts: &prep.data_pts,
-        data_scores: &data_scores,
-        target_pts: &prep.target_pts,
-        target_domains,
-        conditioning: &prep.conditioning,
-        tables: &tables,
-        structures: &prep.structures,
-        n_bands: params.n_bands,
-        nugget: prep.nugget,
-        n_realizations: n,
-        seed: params.seed,
-        cutoffs: &options.cutoffs,
-        keep_indices: &kept_indices,
-        max_batch: 0,
-        memory_budget: params.memory,
-    };
-
-    let out = run_turning_bands_gpu(dev, &input).map_err(|e| SimError::Gpu(e.to_string()))?;
-    Ok(continuous_summary_from_gpu(
-        n,
-        options.cutoffs.clone(),
-        out.summary,
-        kept_indices,
-        out.kept,
-    ))
-}
-
-#[cfg(not(feature = "gpu"))]
-#[allow(clippy::too_many_arguments)]
-pub fn turning_bands_gpu_summary(
-    _data_locs: &[(f64, f64, f64)],
-    _data_vals: &[f64],
-    _data_weights: Option<&[f64]>,
-    _data_holes: Option<&[u32]>,
-    _data_domains: Option<&[u32]>,
-    _target_locs: &[(f64, f64, f64)],
-    _target_domains: Option<&[u32]>,
-    _vg_nscore: &Variogram,
-    _params: &TurningBandsParams,
-    _n: usize,
-    _options: &ContinuousOptions,
-) -> Result<ContinuousSummary> {
-    Err(SimError::Gpu(
-        "GPU support is not compiled in (enable the `gpu` feature)".into(),
-    ))
 }
 
 /// Checks why a MultivariateSimulation call cannot run on the VRAM-resident GPU path.
@@ -1157,8 +988,7 @@ pub fn multivariate_gpu_unsupported(
 }
 
 /// Runs VRAM-resident GPU Multivariate simulation (`PCA`/`MAF` + Turning Bands factors).
-#[cfg(feature = "gpu")]
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, unused_variables)]
 pub fn multivariate_gpu_summary(
     data_locs: &[(f64, f64, f64)],
     factor_values: &[Vec<f64>],
@@ -1172,149 +1002,136 @@ pub fn multivariate_gpu_summary(
     options: &ContinuousOptions,
     memory: u64,
 ) -> Result<Vec<ContinuousSummary>> {
-    use boitata_gpu::GpuDevice;
-    use boitata_gpu::multivariate::{GpuMultivariateInput, GpuMvFactor, run_multivariate_gpu};
+    #[cfg(not(feature = "gpu"))]
+    return Err(SimError::Gpu(
+        "GPU support is not compiled in (enable the `gpu` feature)".into(),
+    ));
+    #[cfg(feature = "gpu")]
+    {
+        use boitata_gpu::GpuDevice;
+        use boitata_gpu::multivariate::{GpuMultivariateInput, GpuMvFactor, run_multivariate_gpu};
 
-    use crate::sgs::{Transforms, data};
+        use crate::sgs::{Transforms, data};
 
-    let (inv_f64, means_f64) = match transform {
-        crate::Decorrelation::Pca(t) => t.back_affine(),
-        crate::Decorrelation::Maf(t) => t.back_affine(),
-        _ => {
+        let (inv_f64, means_f64) = match transform {
+            crate::Decorrelation::Pca(t) => t.back_affine(),
+            crate::Decorrelation::Maf(t) => t.back_affine(),
+            _ => {
+                return Err(SimError::InvalidParameters(
+                    "GPU multivariate currently supports PCA and MAF decorrelations".into(),
+                ));
+            }
+        };
+        let p = factor_specs.len();
+        if p == 0 || factor_values.len() != p {
             return Err(SimError::InvalidParameters(
-                "GPU multivariate currently supports PCA and MAF decorrelations".into(),
+                "factor_values must match factor_specs length".into(),
             ));
         }
-    };
-    let p = factor_specs.len();
-    if p == 0 || factor_values.len() != p {
-        return Err(SimError::InvalidParameters(
-            "factor_values must match factor_specs length".into(),
-        ));
+        if n == 0 {
+            return Err(SimError::InvalidParameters(
+                "need at least one realization".into(),
+            ));
+        }
+        if data_locs.is_empty() || target_locs.is_empty() {
+            return Err(SimError::InvalidParameters(
+                "GPU multivariate requires non-empty data and targets".into(),
+            ));
+        }
+        let vgs: Vec<&Variogram> = factor_specs.iter().map(|&(vg, _)| vg).collect();
+        let has_hg_or_soft = factor_specs
+            .iter()
+            .any(|&(_, params)| params.search.high_grade.is_some() || params.search.soft.is_some());
+        if let Some(why) = multivariate_gpu_unsupported(
+            transform,
+            true,
+            &vgs,
+            has_hg_or_soft,
+            options,
+            false,
+            false,
+            false,
+            false,
+        ) {
+            return Err(SimError::InvalidParameters(format!(
+                "GPU multivariate does not yet support {why}"
+            )));
+        }
+        options.keep.validate(n)?;
+
+        let dev = GpuDevice::global().map_err(|e| SimError::Gpu(e.to_string()))?;
+        let holes = crate::holes(data_holes, data_locs.len())?;
+        let (lo, hi, origin) = joint_bounds(data_locs, target_locs);
+
+        let mut owned = Vec::with_capacity(p);
+        for (j, &(vg_nscore, params)) in factor_specs.iter().enumerate() {
+            let transforms = Transforms::fit(&factor_values[j], data_weights, None, None)?;
+            let table = domain_table(transforms.domains[0].as_ref());
+            let data_scores: Vec<f32> = transforms.scores.iter().map(|&s| s as f32).collect();
+            let samples = data(data_locs, &factor_values[j], holes.clone(), None);
+            let prep = prepare_tb_field(
+                lo,
+                hi,
+                origin,
+                data_locs,
+                target_locs,
+                None,
+                &samples,
+                vg_nscore,
+                &params.search,
+                params.step,
+            )?;
+            owned.push((prep, data_scores, table, params.n_bands));
+        }
+
+        let gpu_factors: Vec<GpuMvFactor<'_>> = owned
+            .iter()
+            .map(|(f, scores, table, n_bands)| GpuMvFactor {
+                corners: f.corners,
+                data_pts: &f.data_pts,
+                data_scores: scores,
+                target_pts: &f.target_pts,
+                conditioning: &f.conditioning,
+                table,
+                structures: &f.structures,
+                n_bands: *n_bands,
+                nugget: f.nugget,
+            })
+            .collect();
+        let inv_f32: Vec<f32> = inv_f64.into_iter().map(|v| v as f32).collect();
+        let means_f32: Vec<f32> = means_f64.into_iter().map(|v| v as f32).collect();
+        let kept_indices = options.keep.kept(n);
+
+        let input = GpuMultivariateInput {
+            n_targets: target_locs.len(),
+            n_data: data_locs.len(),
+            factors: &gpu_factors,
+            inv_matrix: &inv_f32,
+            means: &means_f32,
+            n_realizations: n,
+            seed,
+            cutoffs: &options.cutoffs,
+            keep_indices: &kept_indices,
+            max_batch: 0,
+            memory_budget: memory,
+        };
+
+        let out = run_multivariate_gpu(dev, &input).map_err(|e| SimError::Gpu(e.to_string()))?;
+        Ok(out
+            .summaries
+            .into_iter()
+            .zip(out.kept)
+            .map(|(s, realizations)| {
+                continuous_summary_from_gpu(
+                    n,
+                    options.cutoffs.clone(),
+                    s,
+                    kept_indices.clone(),
+                    realizations,
+                )
+            })
+            .collect())
     }
-    if n == 0 {
-        return Err(SimError::InvalidParameters(
-            "need at least one realization".into(),
-        ));
-    }
-    if data_locs.is_empty() || target_locs.is_empty() {
-        return Err(SimError::InvalidParameters(
-            "GPU multivariate requires non-empty data and targets".into(),
-        ));
-    }
-    let vgs: Vec<&Variogram> = factor_specs.iter().map(|&(vg, _)| vg).collect();
-    let has_hg_or_soft = factor_specs
-        .iter()
-        .any(|&(_, params)| params.search.high_grade.is_some() || params.search.soft.is_some());
-    if let Some(why) = multivariate_gpu_unsupported(
-        transform,
-        true,
-        &vgs,
-        has_hg_or_soft,
-        options,
-        false,
-        false,
-        false,
-        false,
-    ) {
-        return Err(SimError::InvalidParameters(format!(
-            "GPU multivariate does not yet support {why}"
-        )));
-    }
-    options.keep.validate(n)?;
-
-    let dev = GpuDevice::global().map_err(|e| SimError::Gpu(e.to_string()))?;
-    let holes = crate::holes(data_holes, data_locs.len())?;
-    let (lo, hi, origin) = joint_bounds(data_locs, target_locs);
-
-    let mut owned = Vec::with_capacity(p);
-    for (j, &(vg_nscore, params)) in factor_specs.iter().enumerate() {
-        let transforms = Transforms::fit(&factor_values[j], data_weights, None, None)?;
-        let table = domain_table(transforms.domains[0].as_ref());
-        let data_scores: Vec<f32> = transforms.scores.iter().map(|&s| s as f32).collect();
-        let samples = data(data_locs, &factor_values[j], holes.clone(), None);
-        let prep = prepare_tb_field(
-            lo,
-            hi,
-            origin,
-            data_locs,
-            target_locs,
-            None,
-            &samples,
-            vg_nscore,
-            &params.search,
-            params.step,
-        )?;
-        owned.push((prep, data_scores, table, params.n_bands));
-    }
-
-    let gpu_factors: Vec<GpuMvFactor<'_>> = owned
-        .iter()
-        .map(|(f, scores, table, n_bands)| GpuMvFactor {
-            corners: f.corners,
-            data_pts: &f.data_pts,
-            data_scores: scores,
-            target_pts: &f.target_pts,
-            conditioning: &f.conditioning,
-            table,
-            structures: &f.structures,
-            n_bands: *n_bands,
-            nugget: f.nugget,
-        })
-        .collect();
-    let inv_f32: Vec<f32> = inv_f64.into_iter().map(|v| v as f32).collect();
-    let means_f32: Vec<f32> = means_f64.into_iter().map(|v| v as f32).collect();
-    let kept_indices = options.keep.kept(n);
-
-    let input = GpuMultivariateInput {
-        n_targets: target_locs.len(),
-        n_data: data_locs.len(),
-        factors: &gpu_factors,
-        inv_matrix: &inv_f32,
-        means: &means_f32,
-        n_realizations: n,
-        seed,
-        cutoffs: &options.cutoffs,
-        keep_indices: &kept_indices,
-        max_batch: 0,
-        memory_budget: memory,
-    };
-
-    let out = run_multivariate_gpu(dev, &input).map_err(|e| SimError::Gpu(e.to_string()))?;
-    Ok(out
-        .summaries
-        .into_iter()
-        .zip(out.kept)
-        .map(|(s, realizations)| {
-            continuous_summary_from_gpu(
-                n,
-                options.cutoffs.clone(),
-                s,
-                kept_indices.clone(),
-                realizations,
-            )
-        })
-        .collect())
-}
-
-#[cfg(not(feature = "gpu"))]
-#[allow(clippy::too_many_arguments)]
-pub fn multivariate_gpu_summary(
-    _data_locs: &[(f64, f64, f64)],
-    _factor_values: &[Vec<f64>],
-    _data_weights: Option<&[f64]>,
-    _data_holes: Option<&[u32]>,
-    _target_locs: &[(f64, f64, f64)],
-    _factor_specs: &[(&Variogram, &TurningBandsParams)],
-    _transform: &crate::Decorrelation,
-    _n: usize,
-    _seed: u64,
-    _options: &ContinuousOptions,
-    _memory: u64,
-) -> Result<Vec<ContinuousSummary>> {
-    Err(SimError::Gpu(
-        "GPU support is not compiled in (enable the `gpu` feature)".into(),
-    ))
 }
 
 /// Checks why a Plurigaussian call cannot run on GPU.
@@ -1364,8 +1181,7 @@ pub fn pgs_gpu_unsupported(
 
 /// Runs Plurigaussian simulation on GPU (batched Gibbs + Turning Bands latent
 /// fields + fused truncation + on-GPU categorical summary).
-#[cfg(feature = "gpu")]
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, unused_variables)]
 pub fn pgs_gpu_summary(
     data_locs: &[(f64, f64, f64)],
     data_facies: &[usize],
@@ -1378,162 +1194,150 @@ pub fn pgs_gpu_summary(
     keep: &Keep,
     memory: u64,
 ) -> Result<CategoricalSummary> {
-    use boitata_gpu::GpuDevice;
-    use boitata_gpu::pgs::{GpuPgsField, GpuPgsInput, GpuPgsRegion, run_pgs_gpu};
-
-    use crate::gibbs::GibbsSystem;
-    use crate::sgs::data;
-
-    if n == 0 {
-        return Err(SimError::InvalidParameters(
-            "need at least one realization".into(),
-        ));
-    }
-    if data_locs.len() != data_facies.len() || data_locs.is_empty() || target_locs.is_empty() {
-        return Err(SimError::InvalidParameters(
-            "PGS needs non-empty matching data and targets".into(),
-        ));
-    }
-    let has_hg_or_soft =
-        params.bands.search.high_grade.is_some() || params.bands.search.soft.is_some();
-    if let Some(why) = pgs_gpu_unsupported(
-        variograms,
-        n_categories,
-        rule,
-        data_facies,
-        has_hg_or_soft,
-        false,
-        false,
-        false,
-    ) {
-        return Err(SimError::InvalidParameters(format!(
-            "GPU PGS does not yet support {why}"
-        )));
-    }
-    keep.validate(n)?;
-
-    let dev = GpuDevice::global().map_err(|e| SimError::Gpu(e.to_string()))?;
-    let n_fields = variograms.len();
-    let (lo, hi, origin) = joint_bounds(data_locs, target_locs);
-    let clamp_inf = |x: f64| -> f32 {
-        if x.is_finite() {
-            x as f32
-        } else if x.is_sign_positive() {
-            1e20f32
-        } else {
-            -1e20f32
-        }
-    };
-
-    let mut field_bounds = vec![vec![[0.0f32; 2]; data_locs.len()]; n_fields];
-    for (i, &facies) in data_facies.iter().enumerate() {
-        for (f, &(a, b)) in rule.facies_intervals(facies, n_fields).iter().enumerate() {
-            field_bounds[f][i] = [clamp_inf(a), clamp_inf(b)];
-        }
-    }
-
-    let zeros = vec![0.0; data_locs.len()];
-    let samples = data(data_locs, &zeros, vec![None; data_locs.len()], None);
-
-    let mut owned = Vec::with_capacity(n_fields);
-    for vg in variograms {
-        let precision = GibbsSystem::new(data_locs, vg)?.precision_f32();
-        let prep = prepare_tb_field(
-            lo,
-            hi,
-            origin,
-            data_locs,
-            target_locs,
-            None,
-            &samples,
-            vg,
-            &params.bands.search,
-            params.bands.step,
-        )?;
-        owned.push((prep, precision));
-    }
-
-    let gpu_fields: Vec<GpuPgsField<'_>> = owned
-        .iter()
-        .zip(&field_bounds)
-        .map(|((f, precision), b)| GpuPgsField {
-            corners: f.corners,
-            data_pts: &f.data_pts,
-            target_pts: &f.target_pts,
-            conditioning: &f.conditioning,
-            structures: &f.structures,
-            n_bands: params.bands.n_bands,
-            nugget: f.nugget,
-            precision,
-            bounds: b,
-        })
-        .collect();
-
-    let regions: Vec<GpuPgsRegion> = rule
-        .regions
-        .iter()
-        .map(|r| {
-            let mut rlo = [-1e20f32; 4];
-            let mut rhi = [1e20f32; 4];
-            let nb = r.bounds.len().min(4);
-            for (f, &(a, b)) in r.bounds.iter().take(4).enumerate() {
-                rlo[f] = clamp_inf(a);
-                rhi[f] = clamp_inf(b);
-            }
-            GpuPgsRegion {
-                facies: r.facies as u32,
-                n_bounds: nb as u32,
-                lo: rlo,
-                hi: rhi,
-            }
-        })
-        .collect();
-
-    let kept_indices = keep.kept(n);
-    let input = GpuPgsInput {
-        n_targets: target_locs.len(),
-        n_data: data_locs.len(),
-        n_categories,
-        fields: &gpu_fields,
-        regions: &regions,
-        gibbs_iterations: params.gibbs.iterations,
-        gibbs_burn_in: params.gibbs.burn_in,
-        n_realizations: n,
-        seed: params.seed,
-        keep_indices: &kept_indices,
-        max_batch: 0,
-        memory_budget: memory,
-    };
-
-    let out = run_pgs_gpu(dev, &input).map_err(|e| SimError::Gpu(e.to_string()))?;
-    Ok(categorical_summary_from_gpu(
-        n,
-        target_locs.len(),
-        n_categories,
-        &out.counts,
-        out.proportions,
-        kept_indices,
-        out.kept,
-    ))
-}
-
-#[cfg(not(feature = "gpu"))]
-#[allow(clippy::too_many_arguments)]
-pub fn pgs_gpu_summary(
-    _data_locs: &[(f64, f64, f64)],
-    _data_facies: &[usize],
-    _target_locs: &[(f64, f64, f64)],
-    _variograms: &[Variogram],
-    _rule: &crate::TruncationRule,
-    _n_categories: usize,
-    _params: &crate::PgsParams,
-    _n: usize,
-    _keep: &Keep,
-    _memory: u64,
-) -> Result<CategoricalSummary> {
-    Err(SimError::Gpu(
+    #[cfg(not(feature = "gpu"))]
+    return Err(SimError::Gpu(
         "GPU support is not compiled in (enable the `gpu` feature)".into(),
-    ))
+    ));
+    #[cfg(feature = "gpu")]
+    {
+        use boitata_gpu::GpuDevice;
+        use boitata_gpu::pgs::{GpuPgsField, GpuPgsInput, GpuPgsRegion, run_pgs_gpu};
+
+        use crate::gibbs::GibbsSystem;
+        use crate::sgs::data;
+
+        if n == 0 {
+            return Err(SimError::InvalidParameters(
+                "need at least one realization".into(),
+            ));
+        }
+        if data_locs.len() != data_facies.len() || data_locs.is_empty() || target_locs.is_empty() {
+            return Err(SimError::InvalidParameters(
+                "PGS needs non-empty matching data and targets".into(),
+            ));
+        }
+        let has_hg_or_soft =
+            params.bands.search.high_grade.is_some() || params.bands.search.soft.is_some();
+        if let Some(why) = pgs_gpu_unsupported(
+            variograms,
+            n_categories,
+            rule,
+            data_facies,
+            has_hg_or_soft,
+            false,
+            false,
+            false,
+        ) {
+            return Err(SimError::InvalidParameters(format!(
+                "GPU PGS does not yet support {why}"
+            )));
+        }
+        keep.validate(n)?;
+
+        let dev = GpuDevice::global().map_err(|e| SimError::Gpu(e.to_string()))?;
+        let n_fields = variograms.len();
+        let (lo, hi, origin) = joint_bounds(data_locs, target_locs);
+        let clamp_inf = |x: f64| -> f32 {
+            if x.is_finite() {
+                x as f32
+            } else if x.is_sign_positive() {
+                1e20f32
+            } else {
+                -1e20f32
+            }
+        };
+
+        let mut field_bounds = vec![vec![[0.0f32; 2]; data_locs.len()]; n_fields];
+        for (i, &facies) in data_facies.iter().enumerate() {
+            for (f, &(a, b)) in rule.facies_intervals(facies, n_fields).iter().enumerate() {
+                field_bounds[f][i] = [clamp_inf(a), clamp_inf(b)];
+            }
+        }
+
+        let zeros = vec![0.0; data_locs.len()];
+        let samples = data(data_locs, &zeros, vec![None; data_locs.len()], None);
+
+        let mut owned = Vec::with_capacity(n_fields);
+        for vg in variograms {
+            let precision = GibbsSystem::new(data_locs, vg)?.precision_f32();
+            let prep = prepare_tb_field(
+                lo,
+                hi,
+                origin,
+                data_locs,
+                target_locs,
+                None,
+                &samples,
+                vg,
+                &params.bands.search,
+                params.bands.step,
+            )?;
+            owned.push((prep, precision));
+        }
+
+        let gpu_fields: Vec<GpuPgsField<'_>> = owned
+            .iter()
+            .zip(&field_bounds)
+            .map(|((f, precision), b)| GpuPgsField {
+                corners: f.corners,
+                data_pts: &f.data_pts,
+                target_pts: &f.target_pts,
+                conditioning: &f.conditioning,
+                structures: &f.structures,
+                n_bands: params.bands.n_bands,
+                nugget: f.nugget,
+                precision,
+                bounds: b,
+            })
+            .collect();
+
+        let regions: Vec<GpuPgsRegion> = rule
+            .regions
+            .iter()
+            .map(|r| {
+                let mut rlo = [-1e20f32; 4];
+                let mut rhi = [1e20f32; 4];
+                let nb = r.bounds.len().min(4);
+                for (f, &(a, b)) in r.bounds.iter().take(4).enumerate() {
+                    rlo[f] = clamp_inf(a);
+                    rhi[f] = clamp_inf(b);
+                }
+                GpuPgsRegion {
+                    facies: r.facies as u32,
+                    n_bounds: nb as u32,
+                    lo: rlo,
+                    hi: rhi,
+                }
+            })
+            .collect();
+
+        let kept_indices = keep.kept(n);
+        let input = GpuPgsInput {
+            n_targets: target_locs.len(),
+            n_data: data_locs.len(),
+            n_categories,
+            fields: &gpu_fields,
+            regions: &regions,
+            gibbs_iterations: params.gibbs.iterations,
+            gibbs_burn_in: params.gibbs.burn_in,
+            n_realizations: n,
+            seed: params.seed,
+            keep_indices: &kept_indices,
+            max_batch: 0,
+            memory_budget: memory,
+        };
+
+        let out = run_pgs_gpu(dev, &input).map_err(|e| SimError::Gpu(e.to_string()))?;
+        Ok(categorical_summary_from_gpu(
+            n,
+            target_locs.len(),
+            n_categories,
+            &out.counts,
+            out.proportions,
+            kept_indices,
+            out.kept,
+        ))
+    }
 }
 
 #[cfg(all(test, feature = "gpu"))]

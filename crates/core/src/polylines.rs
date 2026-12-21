@@ -108,42 +108,12 @@ fn ring_area(ring: &[[f64; 3]]) -> f64 {
     twice.abs() / 2.0
 }
 
+crate::impl_coord_transforms!(Polylines, vertices);
+
 impl Polylines {
-    /// The polylines with coordinates converted to `unit`, which becomes the length
-    /// unit; `crs` names their CRS, required when they had one.
-    pub fn to_length_unit(&self, unit: &str, crs: Option<String>) -> Result<Self> {
-        let (k, crs) =
-            crate::units::rescale(self.length_unit.as_deref(), self.crs.as_deref(), unit, crs)?;
-        let mut out = self.clone();
-        out.vertices.iter_mut().flatten().for_each(|v| *v *= k);
-        out.crs = crs;
-        out.length_unit = Some(unit.into());
-        Ok(out)
-    }
-
-    pub(crate) fn map_coords(&self, f: impl Fn([f64; 3]) -> [f64; 3]) -> Self {
-        let mut out = self.clone();
-        out.vertices.iter_mut().for_each(|q| *q = f(*q));
-        out
-    }
-
     /// `parts` offsets into `vertices` (one more than the parts), `features`
     /// offsets into the parts (one more than the features), `closed` one flag
     /// per part and `attributes` one row per feature.
-    /// The lines in `target`, an EPSG CRS (see [`crate::crs`]).
-    pub fn to_crs(&self, target: &str) -> Result<Self> {
-        let mut out = self.clone();
-        let (crs, unit) = crate::crs::reproject(
-            self.crs.as_deref(),
-            self.length_unit.as_deref(),
-            target,
-            &mut out.vertices,
-        )?;
-        out.crs = Some(crs);
-        out.length_unit = unit;
-        Ok(out)
-    }
-
     pub fn new(
         vertices: Vec<[f64; 3]>,
         parts: Vec<u32>,

@@ -220,25 +220,14 @@ impl PartitionRbf {
             .as_ref()
             .map(AnisoTransform::new)
             .transpose()?;
-        let reduced_values: Vec<[f64; 3]> = set
-            .values
-            .iter()
-            .map(|v| reduce(transform.as_ref(), &v.at))
-            .collect();
-        let reduced_derivs: Vec<[f64; 3]> = set
-            .derivatives
-            .iter()
-            .map(|d| reduce(transform.as_ref(), &d.at))
-            .collect();
-        let (origin, scale) = normalization(&reduced_values, &reduced_derivs);
-        let values: Vec<[f64; 3]> = reduced_values
-            .iter()
-            .map(|r| normalize(r, &origin, scale))
-            .collect();
-        let derivs: Vec<[f64; 3]> = reduced_derivs
-            .iter()
-            .map(|r| normalize(r, &origin, scale))
-            .collect();
+        let crate::rbf::NormalizedConstraints {
+            origin,
+            scale,
+            reduced_values,
+            reduced_derivs,
+            values,
+            derivs,
+        } = crate::rbf::normalize_constraints(set, transform.as_ref());
         let samples: Vec<[f64; 3]> = set
             .values
             .iter()

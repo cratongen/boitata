@@ -296,10 +296,84 @@ impl SharedCategories {
 /// earlier node `nodes[j]`, `weights[group[c]][j]` where that node holds `c`.
 /// `None` weights for a group whose system failed: its categories keep
 /// their constant, the node's prior.
-struct SisPlan {
-    constant: Vec<f64>,
-    nodes: Vec<u32>,
-    weights: Vec<Option<Vec<f64>>>,
+pub(crate) struct SisPlan {
+    pub(crate) constant: Vec<f64>,
+    pub(crate) nodes: Vec<u32>,
+    pub(crate) weights: Vec<Option<Vec<f64>>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plan_sis_node(
+    ctx: &crate::shared::Context<'_>,
+    m: usize,
+    data_cats: &[usize],
+    variograms: &[Variogram],
+    reps: &[usize],
+    group: &[usize],
+    means: &[Vec<f64>],
+    local: Option<&[Vec<f64>]>,
+    prior: &[f64],
+) -> SisPlan {
+    use crate::shared::{located, neighbors};
+    let n_categories = variograms.len();
+    let target = ctx.lattice.location(m);
+    let near = neighbors(ctx, m);
+    if near.is_empty() {
+        return SisPlan {
+            constant: prior.to_vec(),
+            nodes: vec![],
+            weights: vec![None; reps.len()],
+        };
+    }
+    let kind = match local {
+        Some(_) => Kind::Simple { mean: 0.0 },
+        None => Kind::Ordinary,
+    };
+    let selected = located(ctx, &near);
+    let weights: Vec<Option<Vec<f64>>> = reps
+        .iter()
+        .map(|&r| {
+            krige(kind, &target, &selected, &variograms[r])
+                .ok()
+                .map(|e| e.weights)
+        })
+        .collect();
+    let mut constant = vec![0.0; n_categories];
+    for (c, value) in constant.iter_mut().enumerate() {
+        let Some(w) = &weights[group[c]] else {
+            *value = prior[c];
+            continue;
+        };
+        for (&(_, is_node, i), &wj) in near.iter().zip(w) {
+            let i = i as usize;
+            let mean = match is_node {
+                true => local.map_or(0.0, |rows| rows[i][c]),
+                false => means.get(i).map_or(0.0, |row| row[c]),
+            };
+            let on = !is_node && data_cats[i] == c;
+            *value += wj * (f64::from(u8::from(on)) - mean);
+        }
+        if local.is_some() {
+            *value += prior[c];
+        }
+    }
+    let mut nodes = vec![];
+    let mut kept = vec![];
+    for (j, &(_, is_node, i)) in near.iter().enumerate() {
+        if is_node {
+            nodes.push(i);
+            kept.push(j);
+        }
+    }
+    let weights = weights
+        .into_iter()
+        .map(|w| w.map(|w| kept.iter().map(|&j| w[j]).collect()))
+        .collect();
+    SisPlan {
+        constant,
+        nodes,
+        weights,
+    }
 }
 
 /// Realizations `realizations` of SIS over `shared.lattice` along one
@@ -320,7 +394,7 @@ pub fn sis_shared(
     shared: &crate::shared::SharedSgs,
     realizations: std::ops::Range<usize>,
 ) -> Result<SharedCategories> {
-    use crate::shared::{CHUNK, Context, datum_nodes, fallback, located, neighbors, waves};
+    use crate::shared::{CHUNK, Context, waves};
     if let Some(why) = crate::shared::shared_unsupported(shared.search, false) {
         return Err(SimError::InvalidParameters(format!(
             "a shared path does not support {why}"
@@ -357,22 +431,8 @@ pub fn sis_shared(
         proportions,
     )?;
     let vg = &variograms[0];
-    let trees = vec![crate::sgs::tree(&samples, search, vg, None)];
-    let templates = vec![crate::lattice::Template::new(
-        lattice,
-        trees[0].frame(),
-        search.radius,
-    )?];
-    let top = shared
-        .levels
-        .unwrap_or_else(|| crate::lattice::default_levels(lattice, &templates[0]));
-    let on_datum = datum_nodes(lattice, data_locs, None);
-    let mut skip = vec![false; n];
-    for &(m, _) in &on_datum {
-        skip[m] = true;
-    }
-    let (path, rank) = crate::lattice::multigrid_path(lattice, top, shared.seed, &skip)?;
-    drop(skip);
+    let (ctx, path, on_datum) =
+        Context::build(shared, data_locs, samples, vec![], vg, None, 0.0, None)?;
     let batch = realizations.len();
     let keys: Vec<u64> = realizations
         .map(|k| boitata_core::rng::realization_seed(shared.seed, k as u64))
@@ -381,24 +441,6 @@ pub fn sis_shared(
     for &(m, k) in &on_datum {
         cats[m * batch..(m + 1) * batch].fill(data_cats[k] as u8);
     }
-    let ctx = Context {
-        fallback: fallback(&samples, shared.search, vg, None),
-        lattice,
-        samples,
-        scores: vec![],
-        trees,
-        templates,
-        search: shared.search,
-        vg,
-        node_domains: None,
-        rank,
-        local: None,
-        marginal: 0.0,
-    };
-    let kind = match local {
-        Some(_) => Kind::Simple { mean: 0.0 },
-        None => Kind::Ordinary,
-    };
     let (reps, groups) = variogram_groups(variograms, false);
     let mut group = vec![0usize; n_categories];
     for (g, members) in groups.iter().enumerate() {
@@ -408,61 +450,17 @@ pub fn sis_shared(
     }
     let prior = |m: usize| -> &[f64] { local.as_ref().map_or(&marg, |rows| &rows[m]) };
     let plan = |m: usize| -> SisPlan {
-        let target = lattice.location(m);
-        let near = neighbors(&ctx, m);
-        let p = prior(m);
-        if near.is_empty() {
-            return SisPlan {
-                constant: p.to_vec(),
-                nodes: vec![],
-                weights: vec![None; reps.len()],
-            };
-        }
-        let selected = located(&ctx, &near);
-        let weights: Vec<Option<Vec<f64>>> = reps
-            .iter()
-            .map(|&r| {
-                krige(kind, &target, &selected, &variograms[r])
-                    .ok()
-                    .map(|e| e.weights)
-            })
-            .collect();
-        let mut constant = vec![0.0; n_categories];
-        let mut nodes = vec![];
-        for (c, value) in constant.iter_mut().enumerate() {
-            let Some(w) = &weights[group[c]] else {
-                *value = p[c];
-                continue;
-            };
-            for (&(_, is_node, i), &wj) in near.iter().zip(w) {
-                let i = i as usize;
-                let mean = match is_node {
-                    true => local.as_ref().map_or(0.0, |rows| rows[i][c]),
-                    false => means.get(i).map_or(0.0, |row| row[c]),
-                };
-                let on = !is_node && data_cats[i] == c;
-                *value += wj * (f64::from(u8::from(on)) - mean);
-            }
-            if local.is_some() {
-                *value += p[c];
-            }
-        }
-        let mut kept = vec![];
-        for (j, &(_, is_node, i)) in near.iter().enumerate() {
-            if is_node {
-                nodes.push(i);
-                kept.push(j);
-            }
-        }
-        let weights = weights
-            .into_iter()
-            .map(|w| w.map(|w| kept.iter().map(|&j| w[j]).collect()))
-            .collect();
-        SisPlan {
-            constant,
-            nodes,
-            weights,
-        }
+        plan_sis_node(
+            &ctx,
+            m,
+            data_cats,
+            variograms,
+            &reps,
+            &group,
+            &means,
+            local.as_deref(),
+            prior(m),
+        )
     };
     for chunk in path.chunks(CHUNK) {
         let plans: Vec<SisPlan> = chunk.par_iter().map(|&m| plan(m as usize)).collect();

@@ -80,25 +80,7 @@ impl Default for HermiteSpec {
     }
 }
 
-fn basis(p: &[f64; 3], degree: usize) -> Vec<f64> {
-    if degree == 0 {
-        vec![1.0]
-    } else {
-        vec![1.0, p[0], p[1], p[2]]
-    }
-}
-
-fn dbasis(m: &[f64; 3], degree: usize) -> Vec<f64> {
-    if degree == 0 {
-        vec![0.0]
-    } else {
-        vec![0.0, m[0], m[1], m[2]]
-    }
-}
-
-fn basis_len(degree: usize) -> usize {
-    if degree == 0 { 1 } else { 4 }
-}
+use crate::rbf::{basis, basis_len, dbasis, normalization as drift_normalization, normalize};
 
 impl HermiteKriging {
     /// Fit a field honoring values, boundary picks and derivative rows.
@@ -357,33 +339,6 @@ fn grad_cov(vg: &Variogram, a: &Matrix3<f64>, p: &[f64; 3], q: &[f64; 3]) -> Vec
         return Vector3::zeros();
     }
     a.transpose() * u * (vg.cov_d1(h) / h)
-}
-
-/// Centroid and half-extent of every constrained location, for the drift block
-/// only. Degenerate sets get scale 1 rather than a division by zero.
-fn drift_normalization(values: &[[f64; 3]], derivatives: &[[f64; 3]]) -> ([f64; 3], f64) {
-    let n = (values.len() + derivatives.len()) as f64;
-    let mut origin = [0.0; 3];
-    for p in values.iter().chain(derivatives) {
-        for k in 0..3 {
-            origin[k] += p[k] / n;
-        }
-    }
-    let mut extent: f64 = 0.0;
-    for p in values.iter().chain(derivatives) {
-        for k in 0..3 {
-            extent = extent.max((p[k] - origin[k]).abs());
-        }
-    }
-    (origin, if extent > 0.0 { extent } else { 1.0 })
-}
-
-fn normalize(p: &[f64; 3], origin: &[f64; 3], scale: f64) -> [f64; 3] {
-    [
-        (p[0] - origin[0]) / scale,
-        (p[1] - origin[1]) / scale,
-        (p[2] - origin[2]) / scale,
-    ]
 }
 
 #[cfg(test)]

@@ -18,39 +18,9 @@ pub struct PointSet {
     pub length_unit: Option<String>,
 }
 
+crate::impl_coord_transforms!(PointSet, coords);
+
 impl PointSet {
-    /// The points with coordinates converted to `unit`, which becomes the length
-    /// unit; `crs` names their CRS, required when they had one.
-    pub fn to_length_unit(&self, unit: &str, crs: Option<String>) -> Result<Self> {
-        let (k, crs) =
-            crate::units::rescale(self.length_unit.as_deref(), self.crs.as_deref(), unit, crs)?;
-        let mut out = self.clone();
-        out.coords.iter_mut().flatten().for_each(|v| *v *= k);
-        out.crs = crs;
-        out.length_unit = Some(unit.into());
-        Ok(out)
-    }
-
-    pub(crate) fn map_coords(&self, f: impl Fn([f64; 3]) -> [f64; 3]) -> Self {
-        let mut out = self.clone();
-        out.coords.iter_mut().for_each(|q| *q = f(*q));
-        out
-    }
-
-    /// The points in `target`, an EPSG CRS (see [`crate::crs`]).
-    pub fn to_crs(&self, target: &str) -> Result<Self> {
-        let mut out = self.clone();
-        let (crs, unit) = crate::crs::reproject(
-            self.crs.as_deref(),
-            self.length_unit.as_deref(),
-            target,
-            &mut out.coords,
-        )?;
-        out.crs = Some(crs);
-        out.length_unit = unit;
-        Ok(out)
-    }
-
     pub fn new(coords: Vec<[f64; 3]>, attributes: RecordBatch) -> Result<Self> {
         check_rows(coords.len(), &attributes)?;
         Ok(Self {

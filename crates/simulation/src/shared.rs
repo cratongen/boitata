@@ -44,6 +44,69 @@ pub(crate) struct Context<'a> {
     pub local: Option<&'a LocalAnisotropy>,
 }
 
+impl<'a> Context<'a> {
+    /// Builds the multigrid path, datum-node overrides, and search context
+    /// shared by CPU and GPU shared-path SGS, DSS, and SIS.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build(
+        shared: &SharedSgs<'a>,
+        data_locs: &[(f64, f64, f64)],
+        samples: Vec<Sample>,
+        scores: Vec<f64>,
+        vg: &'a Variogram,
+        domains: Option<Domains<'a>>,
+        marginal: f64,
+        local: Option<&'a LocalAnisotropy>,
+    ) -> Result<(Self, Vec<u32>, Vec<(usize, usize)>)> {
+        let lattice = shared.lattice;
+        let trees: Vec<SearchTree> = shared
+            .search
+            .iter()
+            .map(|s| tree(&samples, s, vg, local))
+            .collect();
+        let templates = match local {
+            None => trees
+                .iter()
+                .zip(shared.search)
+                .map(|(t, s)| Template::new(lattice, t.frame(), s.radius))
+                .collect::<Result<Vec<_>>>()?,
+            Some(local) => {
+                let scale = local.scales.iter().copied().reduce(f64::max).unwrap_or(1.0);
+                let frame = trees[0].frame();
+                shared
+                    .search
+                    .iter()
+                    .map(|s| Template::new(lattice, frame, s.radius * scale))
+                    .collect::<Result<Vec<_>>>()?
+            }
+        };
+        let top = shared
+            .levels
+            .unwrap_or_else(|| default_levels(lattice, &templates[0]));
+        let on_datum = datum_nodes(lattice, data_locs, domains);
+        let mut skip = vec![false; lattice.len()];
+        for &(m, _) in &on_datum {
+            skip[m] = true;
+        }
+        let (path, rank) = multigrid_path(lattice, top, shared.seed, &skip)?;
+        let ctx = Self {
+            fallback: fallback(&samples, shared.search, vg, local),
+            lattice,
+            samples,
+            scores,
+            trees,
+            templates,
+            search: shared.search,
+            vg,
+            node_domains: domains.map(|d| d.1),
+            rank,
+            marginal,
+            local,
+        };
+        Ok((ctx, path, on_datum))
+    }
+}
+
 /// A node's draw in every realization: `constant` (the weighted data
 /// scores) plus the weighted scores of `nodes`, plus the square root of
 /// `variance` times the node's noise.
@@ -432,37 +495,17 @@ pub fn sgs_shared<'a>(
         trend.map(|t| (t.data, t.classes)),
     )?;
     let samples = data(data_locs, data_vals, holes, domains.map(|d| d.0));
-    let trees: Vec<SearchTree> = shared
-        .search
-        .iter()
-        .map(|s| tree(&samples, s, vg_nscore, local))
-        .collect();
-    let templates = match local {
-        None => trees
-            .iter()
-            .zip(shared.search)
-            .map(|(t, s)| Template::new(lattice, t.frame(), s.radius))
-            .collect::<Result<Vec<_>>>()?,
-        Some(local) => {
-            let scale = local.scales.iter().copied().reduce(f64::max).unwrap_or(1.0);
-            let frame = trees[0].frame();
-            shared
-                .search
-                .iter()
-                .map(|s| Template::new(lattice, frame, s.radius * scale))
-                .collect::<Result<Vec<_>>>()?
-        }
-    };
-    let top = shared
-        .levels
-        .unwrap_or_else(|| default_levels(lattice, &templates[0]));
-    let on_datum = datum_nodes(lattice, data_locs, domains);
-    let mut skip = vec![false; n];
-    for &(m, _) in &on_datum {
-        skip[m] = true;
-    }
-    let (path, rank) = multigrid_path(lattice, top, shared.seed, &skip)?;
-    drop(skip);
+    let sill = vg_nscore.total_sill();
+    let (ctx, path, on_datum) = Context::build(
+        shared,
+        data_locs,
+        samples,
+        transforms.scores.clone(),
+        vg_nscore,
+        domains,
+        if collocated.is_some() { sill } else { 1.0 },
+        local,
+    )?;
 
     let batch = realizations.len();
     let keys: Vec<u64> = realizations
@@ -473,21 +516,6 @@ pub fn sgs_shared<'a>(
     for &(m, k) in &on_datum {
         scores[m * batch..(m + 1) * batch].fill(transforms.scores[k] as f32);
     }
-    let sill = vg_nscore.total_sill();
-    let ctx = Context {
-        fallback: fallback(&samples, shared.search, vg_nscore, local),
-        lattice,
-        samples,
-        scores: transforms.scores.clone(),
-        trees,
-        templates,
-        search: shared.search,
-        vg: vg_nscore,
-        node_domains: domains.map(|d| d.1),
-        rank,
-        marginal: if collocated.is_some() { sill } else { 1.0 },
-        local,
-    };
     for chunk in path.chunks(CHUNK) {
         let plans: Vec<Plan> = chunk
             .par_iter()

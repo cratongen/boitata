@@ -329,15 +329,34 @@ fn band_names(metadata: &str, bands: usize) -> Vec<String> {
             continue;
         };
         if let Some(name) = names.get_mut(b).filter(|_| !m[2].is_empty()) {
-            *name = m[2]
-                .replace("&lt;", "<")
-                .replace("&gt;", ">")
-                .replace("&quot;", "\"")
-                .replace("&apos;", "'")
-                .replace("&amp;", "&");
+            *name = unescape_xml(&m[2]);
         }
     }
     names
+}
+
+pub(crate) fn unescape_xml(s: &str) -> String {
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+pub(crate) fn validate_2d_raster(model: &BlockModel, err: fn(String) -> Error) -> Result<()> {
+    let g = model.geometry();
+    if g.count[2] != 1 {
+        return Err(err("only 2D models (nz = 1) can be written".into()));
+    }
+    if matches!(model.layout(), Layout::SubBlocked { .. }) {
+        return Err(err(
+            "sub-blocked models cannot be written; regularize first".into(),
+        ));
+    }
+    if g.rotation[1] != 0.0 || g.rotation[2] != 0.0 {
+        return Err(err("only an azimuth rotation can be written".into()));
+    }
+    Ok(())
 }
 
 /// Writes a 2D BlockModel (nz = 1) as a deflate-compressed GeoTIFF, one band
@@ -347,18 +366,8 @@ fn band_names(metadata: &str, bands: usize) -> Vec<String> {
 /// ModelTransformation. A masked model is written filled with `nodata`. An
 /// `EPSG:<code>` CRS goes to the GeoKeys, any other CRS to the citation.
 pub fn write_geotiff(path: impl AsRef<Path>, model: &BlockModel, nodata: f64) -> Result<()> {
+    validate_2d_raster(model, Error::GeoTiff)?;
     let g = model.geometry();
-    if g.count[2] != 1 {
-        return Err(bad("only 2D models (nz = 1) can be written"));
-    }
-    if matches!(model.layout(), Layout::SubBlocked { .. }) {
-        return Err(bad(
-            "sub-blocked models cannot be written; regularize first",
-        ));
-    }
-    if g.rotation[1] != 0.0 || g.rotation[2] != 0.0 {
-        return Err(bad("only an azimuth rotation can be written"));
-    }
     let model = model.to_regular()?;
     let table = model.attributes();
     if table.num_columns() == 0 {

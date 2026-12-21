@@ -47,6 +47,49 @@ fn check_rows(expected: usize, table: &RecordBatch) -> Result<()> {
     }
 }
 
+macro_rules! impl_coord_transforms {
+    ($ty:ty, $field:ident) => {
+        impl $ty {
+            /// Converts coordinates to `unit`, which becomes the length unit;
+            /// `crs` names their CRS, required when they had one.
+            pub fn to_length_unit(&self, unit: &str, crs: Option<String>) -> Result<Self> {
+                let (k, crs) = crate::units::rescale(
+                    self.length_unit.as_deref(),
+                    self.crs.as_deref(),
+                    unit,
+                    crs,
+                )?;
+                let mut out = self.clone();
+                out.$field.iter_mut().flatten().for_each(|v| *v *= k);
+                out.crs = crs;
+                out.length_unit = Some(unit.into());
+                Ok(out)
+            }
+
+            pub(crate) fn map_coords(&self, f: impl Fn([f64; 3]) -> [f64; 3]) -> Self {
+                let mut out = self.clone();
+                out.$field.iter_mut().for_each(|q| *q = f(*q));
+                out
+            }
+
+            /// Reprojects coordinates to `target`, an EPSG CRS (see [`crate::crs`]).
+            pub fn to_crs(&self, target: &str) -> Result<Self> {
+                let mut out = self.clone();
+                let (crs, unit) = crate::crs::reproject(
+                    self.crs.as_deref(),
+                    self.length_unit.as_deref(),
+                    target,
+                    &mut out.$field,
+                )?;
+                out.crs = Some(crs);
+                out.length_unit = unit;
+                Ok(out)
+            }
+        }
+    };
+}
+pub(crate) use impl_coord_transforms;
+
 /// `table` with the column `name` added or replaced by `column`.
 pub fn set_column(
     table: &RecordBatch,

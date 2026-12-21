@@ -175,8 +175,6 @@ impl Categories {
         self.0.mapping().clone()
     }
 
-
-
     fn __len__(&self) -> usize {
         self.0.len()
     }

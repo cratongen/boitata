@@ -334,11 +334,6 @@ impl ImplicitModel {
         Ok(model)
     }
 
-
-
-
-
-
     /// Parameters
     /// ----------
     /// coords, values : array_like, optional

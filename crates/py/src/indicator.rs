@@ -514,11 +514,6 @@ impl MultipleIndicatorKriging {
         ))
     }
 
-
-
-
-
-
     #[getter]
     fn thresholds(&self) -> Vec<f64> {
         self.model.thresholds.clone()
@@ -558,10 +553,6 @@ pub struct IndicatorSummary(pub(crate) CoreSummary, pub(crate) Option<String>);
 
 crate::tabular_pymethods! {
 impl IndicatorSummary {
-
-
-
-
 
     /// Mean of the conditional distribution (E-type estimate).
     #[getter]

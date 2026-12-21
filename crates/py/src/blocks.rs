@@ -787,7 +787,6 @@ pub struct PolygonSelector(CoreSelector);
 crate::json_pymethods! {
 impl PolygonSelector {
 
-
     #[new]
     #[pyo3(signature = (rings, *, closed=false, z_min=None, z_max=None))]
     fn new(
@@ -858,7 +857,6 @@ fn triples<'py>(py: Python<'py>, rows: Vec<[f64; 3]>) -> Bound<'py, PyAny> {
 
 crate::json_pymethods! {
 impl Unfold {
-
 
     #[new]
     #[pyo3(signature = (footwall, hangingwall, *, mode="proportional", reference=None, extrapolate=false))]

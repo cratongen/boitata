@@ -204,6 +204,5 @@ impl LocalGrid {
         self.0.crs.clone()
     }
 
-
 }
 }

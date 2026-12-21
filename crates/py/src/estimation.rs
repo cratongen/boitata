@@ -5,6 +5,7 @@ use estimation::{
     estimate_many_ext, k_fold_at, krige, krige_bayesian_polynomial, krige_factorial,
     krige_universal, leave_one_out_at,
 };
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use arrow_array::{ArrayRef, Float64Array, RecordBatch};
@@ -55,7 +56,6 @@ impl PyHighGrade {
 
 crate::json_pymethods! {
 impl PyHighGrade {
-
 
     #[new]
     #[pyo3(signature = (threshold, radius, *, rotation=None, mode="drop"))]
@@ -392,7 +392,6 @@ fn soft(obj: &Bound<PyAny>) -> PyResult<Soft<Label>> {
 
 crate::json_pymethods! {
 impl Search {
-
 
     #[new]
     #[pyo3(signature = (radius=None, *, max_samples=16, min_samples=1, octant=false, sectors=None, max_per_sector=None, max_per_hole=None, rotation=None, ratios=None, ranges=None, min_sectors=None, max_empty_sectors=None, min_holes=None, high_grade=None, soft=None, target_slope=None, target_efficiency=None, length_unit=None))]
@@ -1346,7 +1345,7 @@ pub fn codes(
     }
 }
 
-crate::tabular_pymethods! {
+#[pymethods]
 impl Estimator {
     #[new]
     #[pyo3(signature = (method, search, variogram=None, **options))]
@@ -1842,11 +1841,29 @@ impl Estimator {
         outputs(py, &split(passes), true)
     }
 
+    /// Writes the estimator as class `name`: samples as columns, parameters
+    /// as JSON in the file metadata.
+    fn to_parquet(&self, path: PathBuf, name: &str) -> PyResult<()> {
+        persist::to_parquet(name, self, &path)
+    }
 
+    #[staticmethod]
+    fn from_parquet(path: PathBuf, name: &str) -> PyResult<Self> {
+        persist::from_parquet(name, &path)
+    }
 
+    fn _state(&self) -> PyResult<(String, Option<Columns>)> {
+        persist::state("_Estimator", self)
+    }
 
+    fn _meta(&self) -> PyResult<String> {
+        persist::meta("_Estimator", self)
+    }
 
-}
+    #[staticmethod]
+    fn _from_state(meta: &str, columns: Option<Columns>) -> PyResult<Self> {
+        persist::from_state("_Estimator", meta, columns)
+    }
 }
 
 /// Global dual kriging with a polynomial drift of `degree` (0, 1 or 2; no search).
@@ -1906,10 +1923,6 @@ impl Dual {
             .collect();
         crate::units::tag(array1(py, values).into_any(), self.unit.as_deref())
     }
-
-
-
-
 
 }
 }

@@ -199,10 +199,6 @@ impl MultigaussianKriging {
             ))
     }
 
-
-
-
-
 }
 }
 

@@ -334,10 +334,6 @@ impl From<ContinuousSummary> for SimulationSummary {
 crate::tabular_pymethods! {
 impl SimulationSummary {
 
-
-
-
-
     #[getter]
     fn n(&self) -> usize {
         self.0.n
@@ -649,10 +645,6 @@ pub struct CategoricalSummary(CoreCategorical);
 
 crate::tabular_pymethods! {
 impl CategoricalSummary {
-
-
-
-
 
     #[getter]
     fn n(&self) -> usize {
@@ -1340,10 +1332,6 @@ fn secondary_rows<'a>(
 crate::tabular_pymethods! {
 impl Sgs {
 
-
-
-
-
     #[new]
     #[pyo3(signature = (variogram, search, *, classes=10))]
     fn new(variogram: Variogram, search: &Bound<PyAny>, classes: usize) -> PyResult<Self> {
@@ -1898,10 +1886,6 @@ pub struct Dss {
 crate::tabular_pymethods! {
 impl Dss {
 
-
-
-
-
     #[new]
     fn new(variogram: Variogram, search: &Bound<PyAny>) -> PyResult<Self> {
         let sill = variogram.0.total_sill();
@@ -2429,10 +2413,6 @@ pub struct TurningBands {
 crate::tabular_pymethods! {
 impl TurningBands {
 
-
-
-
-
     /// The variogram given at construction.
     #[getter]
     fn variogram(&self) -> Variogram {
@@ -2909,10 +2889,6 @@ fn proportion_rows(obj: &Bound<PyAny>, n: usize, k: usize) -> PyResult<Vec<Vec<f
 crate::tabular_pymethods! {
 impl Sis {
 
-
-
-
-
     #[new]
     fn new(variograms: Vec<Variogram>, search: Search) -> PyResult<Self> {
         Ok(Self {
@@ -3288,10 +3264,6 @@ fn hierarchy(obj: &Bound<PyAny>) -> PyResult<Hierarchy> {
 
 crate::tabular_pymethods! {
 impl Plurigaussian {
-
-
-
-
 
     #[new]
     #[pyo3(signature = (variograms, *, proportions=None, rule=None, regions=None))]
@@ -4802,10 +4774,6 @@ pub struct MultivariateSimulation {
 crate::tabular_pymethods! {
 impl MultivariateSimulation {
 
-
-
-
-
     #[new]
     #[pyo3(signature = (transform, simulators, *, classes=10))]
     fn new(
@@ -5630,10 +5598,6 @@ impl Tabular for Snesim {
 crate::tabular_pymethods! {
 impl Snesim {
 
-
-
-
-
     #[new]
     #[pyo3(signature = (ti, column=None, *, template_size=40, n_levels=3, min_replicates=10, target_proportions=None, servo=0.5, angle_step=10.0, categorical=None, cutoffs=None))]
     #[allow(clippy::too_many_arguments)]
@@ -6223,10 +6187,6 @@ impl Tabular for ImageQuilting {
 
 crate::tabular_pymethods! {
 impl ImageQuilting {
-
-
-
-
 
     #[new]
     #[pyo3(signature = (ti, column, *, patch_size=None, overlap=None, n_best=10, data_weight=5.0, categorical=None, secondary=None, secondary_weight=1.0, soft_weight=1.0))]

@@ -208,7 +208,6 @@ impl TryFrom<CoreStructure> for Structure {
 crate::json_pymethods! {
 impl Structure {
 
-
     #[new]
     #[pyo3(signature = (model, sill, range, *, order=None, exponent=None))]
     fn new(
@@ -558,7 +557,6 @@ impl Variogram {
             .collect();
         Ok(array1(py, g).into_any())
     }
-
 
 }
 }
@@ -1378,7 +1376,6 @@ pub struct Coregionalization(pub CoreCoreg);
 crate::json_pymethods! {
 impl Coregionalization {
 
-
     #[new]
     #[pyo3(signature = (nugget, *, structures, rotation=(0.0, 0.0, 0.0), ratios=(1.0, 1.0)))]
     fn new(
@@ -1589,7 +1586,6 @@ pub struct Transiogram(CoreTransiogram);
 
 crate::json_pymethods! {
 impl Transiogram {
-
 
     #[new]
     fn new(proportions: Vec<f64>, range: f64) -> PyResult<Self> {

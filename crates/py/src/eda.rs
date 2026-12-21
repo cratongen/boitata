@@ -1411,8 +1411,6 @@ impl Capping {
         .to_string()
     }
 
-
-
     #[new]
     #[pyo3(signature = (*, cap=None, quantile=None, metal_removed=None, cv=None))]
     fn new(

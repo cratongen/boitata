@@ -276,11 +276,6 @@ impl CategoricalIndicatorKriging {
             ))
     }
 
-
-
-
-
-
     /// Category names: those of `scheme`, else the codes as strings.
     #[getter]
     fn names(&self) -> Vec<String> {
@@ -360,10 +355,6 @@ pub struct CategoricalIndicatorSummary {
 
 crate::tabular_pymethods! {
 impl CategoricalIndicatorSummary {
-
-
-
-
 
     /// `(targets, categories)` probabilities, each row summing to 1.
     #[getter]

@@ -45,10 +45,6 @@ pub struct Cokriging {
 crate::tabular_pymethods! {
 impl Cokriging {
 
-
-
-
-
     #[new]
     #[pyo3(signature = (coregionalization, search, *, means=None))]
     fn new(
@@ -303,10 +299,6 @@ impl Disjunctive {
 
 crate::tabular_pymethods! {
 impl Disjunctive {
-
-
-
-
 
     /// `anamorphosis` is fitted on the raw values; `variogram` is that of the
     /// Gaussian scores.

@@ -219,11 +219,6 @@ impl LocalAnisotropy {
         Ok(Self(self.0.at(&self::targets(targets)?)))
     }
 
-
-
-
-
-
     #[getter]
     fn coords<'py>(&self, py: Python<'py>) -> Bound<'py, PyAny> {
         points_array(py, &self.0.coords).into_any()

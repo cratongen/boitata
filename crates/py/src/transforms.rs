@@ -218,8 +218,6 @@ impl NormalScore {
         .to_string()
     }
 
-
-
     #[new]
     #[pyo3(signature = (*, tails=None, reference=None))]
     fn new(tails: Option<(f64, f64)>, reference: Option<&Bound<PyAny>>) -> PyResult<Self> {
@@ -384,8 +382,6 @@ impl Anamorphosis {
         .to_string()
     }
 
-
-
     #[new]
     #[pyo3(signature = (*, degree=30))]
     fn new(degree: usize) -> Self {
@@ -514,8 +510,6 @@ impl BoxCox {
         .to_string()
     }
 
-
-
     #[new]
     #[pyo3(signature = (*, lambda_=None))]
     fn new(lambda_: Option<f64>) -> Self {
@@ -615,8 +609,6 @@ impl Ppmt {
         })
         .to_string()
     }
-
-
 
     /// `marginal` normal-scores each variable before the projections.
     #[new]
@@ -781,8 +773,6 @@ impl GaussianImputer {
         })
         .to_string()
     }
-
-
 
     #[new]
     #[pyo3(signature = (*, components=Some(1), seed=0, spatial=None, neighbors=16))]
@@ -966,8 +956,6 @@ impl KernelDensity {
         .to_string()
     }
 
-
-
     #[new]
     #[pyo3(signature = (*, bandwidth=None, lower=None, upper=None, log=false))]
     fn new(
@@ -1125,8 +1113,6 @@ impl GaussianMixture {
         })
         .to_string()
     }
-
-
 
     #[new]
     #[pyo3(signature = (*, components=None, max_components=6, seed=0))]
@@ -1295,8 +1281,6 @@ impl Pca {
         .to_string()
     }
 
-
-
     #[new]
     #[pyo3(signature = (*, standardize=false))]
     fn new(standardize: bool) -> Self {
@@ -1397,8 +1381,6 @@ impl Maf {
         .to_string()
     }
 
-
-
     #[new]
     #[pyo3(signature = (lag, *, tolerance=None))]
     fn new(lag: f64, tolerance: Option<f64>) -> Self {
@@ -1483,8 +1465,6 @@ impl StepwiseConditional {
         .to_string()
     }
 
-
-
     #[new]
     #[pyo3(signature = (*, classes=10))]
     fn new(classes: usize) -> Self {
@@ -1567,7 +1547,6 @@ pub struct UniformConditioning(CoreUc);
 
 crate::json_pymethods! {
 impl UniformConditioning {
-
 
     #[new]
     #[pyo3(signature = (anamorphosis, r_smu, *, r_panel=None))]
@@ -1871,7 +1850,6 @@ fn trend_output<'py>(
 crate::json_pymethods! {
 impl Trend {
 
-
     /// Polynomial degree; None for a kernel trend.
     #[getter]
     fn degree(&self) -> Option<usize> {
@@ -2092,7 +2070,6 @@ pub struct Declustering {
 
 crate::json_pymethods! {
 impl Declustering {
-
 
     #[getter]
     fn weights<'py>(&self, py: Python<'py>) -> Bound<'py, PyAny> {

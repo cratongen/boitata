@@ -511,10 +511,42 @@ impl Rbf {
     /// Field value at a world-space point.
     pub fn value(&self, p: &[f64; 3]) -> f64 {
         let q = self.to_normalized(p);
-        let mut sum = 0.0;
-        for (c, w) in self.centers.iter().zip(&self.weights) {
-            sum += w * self.kernel.phi(distance(c, &q));
-        }
+        let mut sum = match self.kernel {
+            Kernel::Biharmonic => {
+                let mut acc = 0.0;
+                for (c, &w) in self.centers.iter().zip(&self.weights) {
+                    let dx = c[0] - q[0];
+                    let dy = c[1] - q[1];
+                    let dz = c[2] - q[2];
+                    acc -= w * (dx * dx + dy * dy + dz * dz).sqrt();
+                }
+                acc
+            }
+            Kernel::Triharmonic => {
+                let mut acc = 0.0;
+                for (c, &w) in self.centers.iter().zip(&self.weights) {
+                    let dx = c[0] - q[0];
+                    let dy = c[1] - q[1];
+                    let dz = c[2] - q[2];
+                    let r2 = dx * dx + dy * dy + dz * dz;
+                    acc += w * r2 * r2.sqrt();
+                }
+                acc
+            }
+            Kernel::ThinPlate => {
+                let mut acc = 0.0;
+                for (c, &w) in self.centers.iter().zip(&self.weights) {
+                    let dx = c[0] - q[0];
+                    let dy = c[1] - q[1];
+                    let dz = c[2] - q[2];
+                    let r2 = dx * dx + dy * dy + dz * dz;
+                    if r2 > 0.0 {
+                        acc += w * (0.5 * r2 * r2.ln());
+                    }
+                }
+                acc
+            }
+        };
         // ψⱼ(q) = mⱼ·∇_y φ(‖q − y‖) at y = yⱼ.
         for ((y, m), v) in self
             .derivative_centers
@@ -527,9 +559,18 @@ impl Rbf {
                 sum += v * self.kernel.dphi_over_r(r) * dot3(m, &sub(y, &q));
             }
         }
-        let f = basis(&q, self.drift_degree);
-        for (fl, c) in f.iter().zip(&self.drift) {
-            sum += fl * c;
+        if self.drift_degree == 0 {
+            if let Some(&c0) = self.drift.first() {
+                sum += c0;
+            }
+        } else if self.drift.len() >= 4 {
+            sum +=
+                self.drift[0] + q[0] * self.drift[1] + q[1] * self.drift[2] + q[2] * self.drift[3];
+        } else {
+            let f = [1.0, q[0], q[1], q[2]];
+            for (fl, &c) in f.iter().zip(&self.drift) {
+                sum += fl * c;
+            }
         }
         sum
     }

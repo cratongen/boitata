@@ -158,9 +158,18 @@ fn asarray<'py>(obj: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
 
 /// 1-D array-like of floats.
 pub fn floats(obj: &Bound<PyAny>, what: &str) -> PyResult<Vec<f64>> {
+    if let Ok(array) = obj.extract::<PyReadonlyArray1<f64>>() {
+        if let Ok(slice) = array.as_slice() {
+            return Ok(slice.to_vec());
+        }
+        return Ok(array.as_array().to_vec());
+    }
     let array: PyReadonlyArray1<f64> = asarray(obj)?
         .extract()
         .map_err(|_| invalid(format!("{what} must be a 1-D numeric array")))?;
+    if let Ok(slice) = array.as_slice() {
+        return Ok(slice.to_vec());
+    }
     Ok(array.as_array().to_vec())
 }
 
@@ -181,12 +190,21 @@ pub fn optional_finite(obj: Option<&Bound<PyAny>>, what: &str) -> PyResult<Optio
 
 /// 1-D array-like of booleans, e.g. a below-detection flag column.
 pub fn bools(obj: &Bound<PyAny>, what: &str) -> PyResult<Vec<bool>> {
+    if let Ok(array) = obj.extract::<PyReadonlyArray1<bool>>() {
+        if let Ok(slice) = array.as_slice() {
+            return Ok(slice.to_vec());
+        }
+        return Ok(array.as_array().to_vec());
+    }
     let array: PyReadonlyArray1<bool> = obj
         .py()
         .import("numpy")?
         .call_method1("asarray", (obj, "bool"))?
         .extract()
         .map_err(|_| invalid(format!("{what} must be a 1-D boolean array")))?;
+    if let Ok(slice) = array.as_slice() {
+        return Ok(slice.to_vec());
+    }
     Ok(array.as_array().to_vec())
 }
 
@@ -218,9 +236,12 @@ pub fn rows(obj: &Bound<PyAny>, what: &str) -> PyResult<Vec<Vec<f64>>> {
             .map(|i| columns.iter().map(|c| c[i]).collect())
             .collect());
     }
-    let array: PyReadonlyArray2<f64> = asarray(obj)?
-        .extract()
-        .map_err(|_| invalid(format!("{what} must be a 2-D numeric array")))?;
+    let array: PyReadonlyArray2<f64> = match obj.extract::<PyReadonlyArray2<f64>>() {
+        Ok(a) => a,
+        Err(_) => asarray(obj)?
+            .extract()
+            .map_err(|_| invalid(format!("{what} must be a 2-D numeric array")))?,
+    };
     Ok(array
         .as_array()
         .rows()

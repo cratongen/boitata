@@ -29,20 +29,32 @@ pub fn coords_or_nan(coords: &Bound<PyAny>) -> PyResult<Vec<[f64; 3]>> {
     if let Ok(model) = coords.cast::<PyBlockModel>() {
         return Ok(model.get().0.centroids());
     }
-    let array = coords
-        .py()
-        .import("numpy")?
-        .call_method1("asarray", (coords, "float64"))?;
-    let array: PyReadonlyArray2<f64> = array
-        .extract()
-        .map_err(|_| invalid("coordinates must be a 2-D array of shape (n, 2) or (n, 3)"))?;
-    let array = array.as_array();
-    let dims = array.ncols();
+    let array: PyReadonlyArray2<f64> = match coords.extract::<PyReadonlyArray2<f64>>() {
+        Ok(a) => a,
+        Err(_) => coords
+            .py()
+            .import("numpy")?
+            .call_method1("asarray", (coords, "float64"))?
+            .extract()
+            .map_err(|_| invalid("coordinates must be a 2-D array of shape (n, 2) or (n, 3)"))?,
+    };
+    let dims = array.as_array().ncols();
     if !(dims == 2 || dims == 3) {
         return Err(invalid(format!(
             "coordinates need 2 or 3 columns, got {dims}"
         )));
     }
+    if let Ok(slice) = array.as_slice() {
+        if slice.iter().any(|v| v.is_infinite()) {
+            return Err(invalid("coordinates must be finite"));
+        }
+        return Ok(if dims == 3 {
+            slice.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect()
+        } else {
+            slice.chunks_exact(2).map(|c| [c[0], c[1], 0.0]).collect()
+        });
+    }
+    let array = array.as_array();
     if array.iter().any(|v| v.is_infinite()) {
         return Err(invalid("coordinates must be finite"));
     }

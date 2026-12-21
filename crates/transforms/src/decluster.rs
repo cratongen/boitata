@@ -7,6 +7,8 @@
 //! densely-sampled areas.
 
 use crate::error::{Result, TransformError};
+use kiddo::{ImmutableKdTree, SquaredEuclidean};
+use rayon::prelude::*;
 use std::collections::HashMap;
 
 /// Declustering weights (normalized to sum to `n`, so the mean weight is 1).
@@ -216,29 +218,75 @@ pub fn polygon_weights(
         }
     });
 
-    let mut counts = vec![0usize; n];
-    let mut total = 0usize;
-    for iz in 0..div[2] {
-        let z = lo[2] + (iz as f64 + 0.5) * step[2];
-        for iy in 0..div[1] {
-            let y = lo[1] + (iy as f64 + 0.5) * step[1];
-            for ix in 0..div[0] {
-                let x = lo[0] + (ix as f64 + 0.5) * step[0];
-                // Nearest sample to this node.
-                let mut best = 0usize;
-                let mut best_d = f64::INFINITY;
-                for (i, p) in locations.iter().enumerate() {
-                    let d = (p.0 - x).powi(2) + (p.1 - y).powi(2) + (p.2 - z).powi(2);
-                    if d < best_d {
-                        best_d = d;
-                        best = i;
+    let total = div[0] * div[1] * div[2];
+    let counts = if n <= 16 || total <= 256 {
+        let mut counts = vec![0usize; n];
+        for iz in 0..div[2] {
+            let z = lo[2] + (iz as f64 + 0.5) * step[2];
+            for iy in 0..div[1] {
+                let y = lo[1] + (iy as f64 + 0.5) * step[1];
+                for ix in 0..div[0] {
+                    let x = lo[0] + (ix as f64 + 0.5) * step[0];
+                    let mut best = 0usize;
+                    let mut best_d = f64::INFINITY;
+                    for (i, p) in locations.iter().enumerate() {
+                        let d = (p.0 - x).powi(2) + (p.1 - y).powi(2) + (p.2 - z).powi(2);
+                        if d < best_d {
+                            best_d = d;
+                            best = i;
+                        }
                     }
+                    counts[best] += 1;
                 }
-                counts[best] += 1;
-                total += 1;
             }
         }
-    }
+        counts
+    } else {
+        let pts: Vec<[f64; 3]> = locations.iter().map(|&(x, y, z)| [x, y, z]).collect();
+        let tree = ImmutableKdTree::<f64, 3>::new_from_slice(&pts)
+            .map_err(|e| TransformError::InvalidParameters(format!("{e:?}")))?;
+        let nx = div[0];
+        let ny = div[1];
+        let nxy = nx * ny;
+        const CHUNKS: usize = 64;
+        let chunk_size = total.div_ceil(CHUNKS).max(1);
+        let partials: Vec<Vec<usize>> = (0..CHUNKS)
+            .into_par_iter()
+            .filter_map(|c| {
+                let start = c * chunk_size;
+                if start >= total {
+                    return None;
+                }
+                let end = (start + chunk_size).min(total);
+                let mut local = vec![0usize; n];
+                for idx in start..end {
+                    let iz = idx / nxy;
+                    let rem = idx - iz * nxy;
+                    let iy = rem / nx;
+                    let ix = rem - iy * nx;
+                    let q = [
+                        lo[0] + (ix as f64 + 0.5) * step[0],
+                        lo[1] + (iy as f64 + 0.5) * step[1],
+                        lo[2] + (iz as f64 + 0.5) * step[2],
+                    ];
+                    let best = tree
+                        .query(&q)
+                        .nearest_one::<SquaredEuclidean<f64>>()
+                        .execute()
+                        .item as usize;
+                    local[best] += 1;
+                }
+                Some(local)
+            })
+            .collect();
+        let mut counts = vec![0usize; n];
+        for p in partials {
+            for (dst, src) in counts.iter_mut().zip(p) {
+                *dst += src;
+            }
+        }
+        counts
+    };
 
     // weight ∝ owned cells, normalized to sum n.
     let scale = n as f64 / total as f64;

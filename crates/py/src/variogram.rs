@@ -193,19 +193,9 @@ impl TryFrom<CoreStructure> for Structure {
     }
 }
 
-#[pymethods]
+crate::json_pymethods! {
 impl Structure {
-    /// JSON of the parameters and, once fitted, the fitted state.
-    fn to_json(&self) -> PyResult<String> {
-        crate::persist::to_json(self)
-    }
 
-    /// Reads `to_json` output; raises InvalidInput on another class's JSON
-    /// or a newer format.
-    #[staticmethod]
-    fn from_json(text: &str) -> PyResult<Self> {
-        crate::persist::from_json(text)
-    }
 
     #[new]
     #[pyo3(signature = (model, sill, range, *, order=None, exponent=None))]
@@ -253,6 +243,7 @@ impl Structure {
             _ => None,
         }
     }
+}
 }
 
 /// A structure, and the length unit its range was given in.
@@ -323,7 +314,7 @@ impl From<Variogram> for VariogramRepr {
     }
 }
 
-#[pymethods]
+crate::json_pymethods! {
 impl Variogram {
     #[new]
     #[pyo3(signature = (structures, *, nugget=0.0,rotation=(0.0, 0.0, 0.0), ratios=(1.0, 1.0), length_unit=None))]
@@ -566,17 +557,8 @@ impl Variogram {
         Ok(array1(py, g).into_any())
     }
 
-    /// JSON of the model.
-    fn to_json(&self) -> PyResult<String> {
-        crate::persist::to_json(self)
-    }
 
-    /// Reads `to_json` output; raises InvalidInput on another class's JSON
-    /// or a newer format.
-    #[staticmethod]
-    fn from_json(text: &str) -> PyResult<Self> {
-        crate::persist::from_json(text)
-    }
+}
 }
 
 /// Lag centers, semivariances and pair counts; ``covariances`` holds C(h)
@@ -1391,19 +1373,9 @@ fn variogram_volume(
 #[pyclass(module = "boitata", name = "Coregionalization", frozen)]
 pub struct Coregionalization(pub CoreCoreg);
 
-#[pymethods]
+crate::json_pymethods! {
 impl Coregionalization {
-    /// JSON of the parameters and, once fitted, the fitted state.
-    fn to_json(&self) -> PyResult<String> {
-        crate::persist::to_json(self)
-    }
 
-    /// Reads `to_json` output; raises InvalidInput on another class's JSON
-    /// or a newer format.
-    #[staticmethod]
-    fn from_json(text: &str) -> PyResult<Self> {
-        crate::persist::from_json(text)
-    }
 
     #[new]
     #[pyo3(signature = (nugget, *, structures, rotation=(0.0, 0.0, 0.0), ratios=(1.0, 1.0)))]
@@ -1616,25 +1588,16 @@ impl Coregionalization {
         Ok(array1(py, c).into_any())
     }
 }
+}
 
 /// Markov transiogram for categories with the given proportions.
 #[derive(Serialize, Deserialize)]
 #[pyclass(module = "boitata", name = "Transiogram", frozen)]
 pub struct Transiogram(CoreTransiogram);
 
-#[pymethods]
+crate::json_pymethods! {
 impl Transiogram {
-    /// JSON of the model.
-    fn to_json(&self) -> PyResult<String> {
-        crate::persist::to_json(self)
-    }
 
-    /// Reads `to_json` output; raises InvalidInput on another class's JSON
-    /// or a newer format.
-    #[staticmethod]
-    fn from_json(text: &str) -> PyResult<Self> {
-        crate::persist::from_json(text)
-    }
 
     #[new]
     fn new(proportions: Vec<f64>, range: f64) -> PyResult<Self> {
@@ -1648,6 +1611,7 @@ impl Transiogram {
         }
         Ok(array2(py, &self.0.matrix(h)).into_any())
     }
+}
 }
 
 /// Empirical transition probabilities: `(lags, probs[lag, i, j], counts)`.

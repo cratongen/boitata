@@ -14,6 +14,19 @@ const ACC_CAT_REALS_WGSL: &str = include_str!("shaders/acc_cat_reals.wgsl");
 
 const MAX_WG_X: u32 = 65_535;
 
+/// Indices `(output_slot, local_batch_index)` of realizations in `start..start + batch` to keep.
+pub(crate) fn batch_keeps(
+    keep_indices: &[usize],
+    start: usize,
+    batch: usize,
+) -> Vec<(usize, usize)> {
+    keep_indices
+        .iter()
+        .enumerate()
+        .filter_map(|(pos, &k)| (k >= start && k < start + batch).then_some((pos, k - start)))
+        .collect()
+}
+
 /// Folds a 1D workgroup count `groups` into `(x, y)` with `x <= 65_535`.
 pub(crate) fn fold_workgroups(groups: usize) -> (u32, u32) {
     let g = groups.max(1);
@@ -237,99 +250,34 @@ impl GpuContinuousAccumulator {
             _pad: 0,
         };
         let params_buf = self.dev.uniform("acc-cont-params", &params);
-
-        let nodes_bg = self
-            .dev
-            .device()
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("acc-cont-nodes-bg"),
-                layout: &self.nodes_pipeline.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: params_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: values_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: self.cutoffs_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: self.ref_val.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: self.sum_df.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: self.sum_sq_df.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: self.count_above.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 7,
-                        resource: self.sum_above_df.as_entire_binding(),
-                    },
-                ],
-            });
-
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("acc-cont-nodes-pass"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&self.nodes_pipeline);
-            pass.set_bind_group(0, &nodes_bg, &[]);
-            let (wx, wy) = fold_workgroups(self.n_nodes.div_ceil(64));
-            pass.dispatch_workgroups(wx, wy, 1);
-        }
-
-        let reals_bg = self
-            .dev
-            .device()
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("acc-cont-reals-bg"),
-                layout: &self.reals_pipeline.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: params_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: values_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: self.cutoffs_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: self.real_mean.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: self.real_above.as_entire_binding(),
-                    },
-                ],
-            });
-
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("acc-cont-reals-pass"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&self.reals_pipeline);
-            pass.set_bind_group(0, &reals_bg, &[]);
-            pass.dispatch_workgroups(batch as u32, 1, 1);
-        }
+        let (wx, wy) = fold_workgroups(self.n_nodes.div_ceil(64));
+        self.dev.dispatch(
+            encoder,
+            &self.nodes_pipeline,
+            &[
+                &params_buf,
+                values_buf,
+                &self.cutoffs_buf,
+                &self.ref_val,
+                &self.sum_df,
+                &self.sum_sq_df,
+                &self.count_above,
+                &self.sum_above_df,
+            ],
+            (wx, wy, 1),
+        );
+        self.dev.dispatch(
+            encoder,
+            &self.reals_pipeline,
+            &[
+                &params_buf,
+                values_buf,
+                &self.cutoffs_buf,
+                &self.real_mean,
+                &self.real_above,
+            ],
+            (batch as u32, 1, 1),
+        );
 
         self.accumulated += batch;
         Ok(())
@@ -466,35 +414,13 @@ impl GpuCategoricalAccumulator {
             words_per_node: words_per_node as u32,
         };
         let params_buf = self.dev.uniform("acc-cat-params", &params);
-        let bg = self
-            .dev
-            .device()
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("acc-cat-bg"),
-                layout: &self.pipeline.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: params_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: packed_cats.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: self.counts.as_entire_binding(),
-                    },
-                ],
-            });
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("acc-cat-pass"),
-            timestamp_writes: None,
-        });
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &bg, &[]);
         let (wx, wy) = fold_workgroups(self.n_nodes.div_ceil(64));
-        pass.dispatch_workgroups(wx, wy, 1);
+        self.dev.dispatch(
+            encoder,
+            &self.pipeline,
+            &[&params_buf, packed_cats, &self.counts],
+            (wx, wy, 1),
+        );
     }
 
     pub fn finish(self) -> Result<Vec<u32>> {
@@ -575,34 +501,12 @@ impl GpuCatProportions {
             _pad2: 0,
         };
         let params_buf = self.dev.uniform("acc-cat-real-params", &params);
-        let bg = self
-            .dev
-            .device()
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("acc-cat-real-bg"),
-                layout: &self.pipeline.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: params_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: packed_cats.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: self.props.as_entire_binding(),
-                    },
-                ],
-            });
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("acc-cat-real-pass"),
-            timestamp_writes: None,
-        });
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &bg, &[]);
-        pass.dispatch_workgroups(batch as u32, 1, 1);
+        self.dev.dispatch(
+            encoder,
+            &self.pipeline,
+            &[&params_buf, packed_cats, &self.props],
+            (batch as u32, 1, 1),
+        );
         self.accumulated += batch;
     }
 

@@ -3,11 +3,11 @@
 
 use std::sync::Arc;
 
-use boitata_core::rng::{philox_key, realization_seed};
 use bytemuck::{Pod, Zeroable};
 
 use crate::accumulators::{
-    ContinuousAccOutput, DomainTable, GpuContinuousAccumulator, GpuNormalScoreLut, fold_workgroups,
+    ContinuousAccOutput, DomainTable, GpuContinuousAccumulator, GpuNormalScoreLut, batch_keeps,
+    fold_workgroups,
 };
 use crate::device::GpuDevice;
 use crate::error::{GpuError, Result};
@@ -19,6 +19,8 @@ const TB_NOISE_WGSL: &str = include_str!("shaders/tb_noise.wgsl");
 const TB_CONVOLVE_WGSL: &str = include_str!("shaders/tb_convolve.wgsl");
 const TB_EVAL_WGSL: &str = include_str!("shaders/tb_eval.wgsl");
 const TB_COND_BACK_WGSL: &str = include_str!("shaders/tb_cond_back.wgsl");
+
+pub(crate) const MAX_WG_DIM: usize = 65_535;
 
 /// One variogram structure prepared for GPU turning bands.
 #[derive(Debug, Clone)]
@@ -84,8 +86,7 @@ pub struct GpuTurningBandsOutput {
 struct TbDirParams {
     n_bands: u32,
     batch: u32,
-    _pad0: u32,
-    _pad1: u32,
+    _pad: [u32; 2],
     corners: [[f32; 4]; 8],
 }
 
@@ -97,9 +98,7 @@ struct TbBandParams {
     n_bands: u32,
     batch: u32,
     struct_idx: u32,
-    _pad0: u32,
-    _pad1: u32,
-    _pad2: u32,
+    _pad: [u32; 3],
 }
 
 #[repr(C)]
@@ -128,6 +127,324 @@ struct TbCondParams {
     has_domains: u32,
 }
 
+pub(crate) struct TbPipelines {
+    pub dirs: wgpu::ComputePipeline,
+    pub noise: wgpu::ComputePipeline,
+    pub conv: wgpu::ComputePipeline,
+    pub eval: wgpu::ComputePipeline,
+}
+
+impl TbPipelines {
+    pub fn new(dev: &GpuDevice) -> Self {
+        Self {
+            dirs: dev.cached_pipeline(
+                "tb-dirs",
+                || format!("{PHILOX_WGSL}\n{TB_DIRS_WGSL}"),
+                "main",
+            ),
+            noise: dev.cached_pipeline(
+                "tb-noise",
+                || format!("{PHILOX_WGSL}\n{TB_NOISE_WGSL}"),
+                "main",
+            ),
+            conv: dev.cached_pipeline("tb-convolve", || TB_CONVOLVE_WGSL.to_owned(), "main"),
+            eval: dev.cached_pipeline(
+                "tb-eval",
+                || format!("{PHILOX_WGSL}\n{TB_EVAL_WGSL}"),
+                "main",
+            ),
+        }
+    }
+
+    pub fn cond_back(dev: &GpuDevice) -> wgpu::ComputePipeline {
+        dev.cached_pipeline(
+            "tb-cond-back",
+            || format!("{NORMAL_SCORE_WGSL}\n{TB_COND_BACK_WGSL}"),
+            "main",
+        )
+    }
+}
+
+pub(crate) struct TbUploadedField {
+    pub data_pts: wgpu::Buffer,
+    pub target_pts: wgpu::Buffer,
+    pub csr_offsets: wgpu::Buffer,
+    pub csr_datums: wgpu::Buffer,
+    pub csr_weights: wgpu::Buffer,
+    pub factors: Vec<wgpu::Buffer>,
+    pub bytes: u64,
+}
+
+impl TbUploadedField {
+    pub fn upload(
+        dev: &GpuDevice,
+        data_pts: &[[f32; 4]],
+        target_pts: &[[f32; 4]],
+        conditioning: &GpuConditioningCsr,
+        structures: &[GpuBandStructure],
+    ) -> Self {
+        let factors: Vec<_> = structures
+            .iter()
+            .map(|st| dev.storage("tb-factor", &st.factor))
+            .collect();
+        let factor_bytes: u64 = structures.iter().map(|s| (s.factor.len() * 4) as u64).sum();
+        let bytes = factor_bytes
+            + ((target_pts.len() + data_pts.len()) * 16
+                + conditioning.offsets.len() * 4
+                + conditioning.datums.len() * 8) as u64;
+        Self {
+            data_pts: dev.storage("tb-data-pts", data_pts),
+            target_pts: dev.storage("tb-target-pts", target_pts),
+            csr_offsets: dev.storage("tb-csr-off", &conditioning.offsets),
+            csr_datums: dev.storage("tb-csr-dat", &conditioning.datums),
+            csr_weights: dev.storage("tb-csr-w", &conditioning.weights),
+            factors,
+            bytes,
+        }
+    }
+}
+
+pub(crate) struct TbScratch {
+    pub dirs: wgpu::Buffer,
+    pub noise: wgpu::Buffer,
+    pub bands: wgpu::Buffer,
+    pub at_data: wgpu::Buffer,
+}
+
+impl TbScratch {
+    pub fn new(
+        dev: &GpuDevice,
+        batch_cap: usize,
+        max_bands: usize,
+        max_band_elems: usize,
+        n_data: usize,
+    ) -> Self {
+        let none = wgpu::BufferUsages::empty();
+        Self {
+            dirs: dev.storage_empty::<[f32; 4]>("tb-dirs", batch_cap * max_bands, none),
+            noise: dev.storage_empty::<f32>("tb-noise", batch_cap * max_band_elems, none),
+            bands: dev.storage_empty::<f32>("tb-bands", batch_cap * max_band_elems, none),
+            at_data: dev.storage_empty::<f32>("tb-at-data", batch_cap * n_data, none),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn validate_tb_field(
+    label: &str,
+    n_data: usize,
+    n_targets: usize,
+    data_pts: &[[f32; 4]],
+    target_pts: &[[f32; 4]],
+    conditioning: &GpuConditioningCsr,
+    n_bands: usize,
+    structures: &[GpuBandStructure],
+) -> Result<()> {
+    if data_pts.len() != n_data {
+        return Err(GpuError::InvalidInput(format!(
+            "{label} data_pts length {} != n_data ({n_data})",
+            data_pts.len()
+        )));
+    }
+    if target_pts.len() != n_targets {
+        return Err(GpuError::InvalidInput(format!(
+            "{label} target_pts length {} != n_targets ({n_targets})",
+            target_pts.len()
+        )));
+    }
+    if conditioning.offsets.len() != n_targets + 1
+        || conditioning.datums.len() != conditioning.weights.len()
+        || (conditioning.offsets[n_targets] as usize) > conditioning.datums.len()
+    {
+        return Err(GpuError::InvalidInput(format!(
+            "{label} CSR conditioning lengths are inconsistent"
+        )));
+    }
+    if n_bands > MAX_WG_DIM {
+        return Err(GpuError::InvalidInput(format!(
+            "{label} n_bands {n_bands} exceeds GPU workgroup limit ({MAX_WG_DIM})"
+        )));
+    }
+    if structures.is_empty() {
+        return Err(GpuError::InvalidInput(format!(
+            "{label} requires at least one variogram structure"
+        )));
+    }
+    for (s_idx, st) in structures.iter().enumerate() {
+        if st.n_nodes < 2 || st.factor.len() != st.n_nodes * st.width {
+            return Err(GpuError::InvalidInput(format!(
+                "{label} structure {s_idx} invalid band nodes or factor length"
+            )));
+        }
+        if st.n_nodes.div_ceil(64) > MAX_WG_DIM {
+            return Err(GpuError::InvalidInput(format!(
+                "{label} structure {s_idx} band nodes {} exceed GPU workgroup limit",
+                st.n_nodes
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_tb_unconditional(
+    dev: &GpuDevice,
+    pipes: &TbPipelines,
+    encoder: &mut wgpu::CommandEncoder,
+    scratch: &TbScratch,
+    up: &TbUploadedField,
+    corners: [[f32; 4]; 8],
+    structures: &[GpuBandStructure],
+    n_bands: usize,
+    nugget: f32,
+    n_data: usize,
+    n_targets: usize,
+    batch: usize,
+    keys_buf: &wgpu::Buffer,
+    field_buf: &wgpu::Buffer,
+) {
+    let dir_params = dev.uniform(
+        "tb-dir-params",
+        &TbDirParams {
+            n_bands: n_bands as u32,
+            batch: batch as u32,
+            _pad: [0; 2],
+            corners,
+        },
+    );
+    let (dwx, dwy) = fold_workgroups((batch * n_bands).div_ceil(64));
+    dev.dispatch(
+        encoder,
+        &pipes.dirs,
+        &[&dir_params, keys_buf, &scratch.dirs],
+        (dwx, dwy, 1),
+    );
+
+    let inv_sqrt_bands = 1.0 / (n_bands as f32).sqrt();
+    let nugget = nugget.clamp(0.0, 1.0);
+    let struct_scale = inv_sqrt_bands * (1.0 - nugget).sqrt();
+    let nugget_scale = nugget.sqrt();
+    let n_structs = structures.len();
+
+    for (s_idx, st) in structures.iter().enumerate() {
+        let band_params = dev.uniform(
+            "tb-band-params",
+            &TbBandParams {
+                n_nodes: st.n_nodes as u32,
+                width: st.width as u32,
+                n_bands: n_bands as u32,
+                batch: batch as u32,
+                struct_idx: s_idx as u32,
+                _pad: [0; 3],
+            },
+        );
+        dev.dispatch(
+            encoder,
+            &pipes.noise,
+            &[&band_params, keys_buf, &scratch.noise],
+            (
+                st.n_nodes.div_ceil(4).div_ceil(64) as u32,
+                n_bands as u32,
+                batch as u32,
+            ),
+        );
+        dev.dispatch(
+            encoder,
+            &pipes.conv,
+            &[
+                &band_params,
+                &up.factors[s_idx],
+                &scratch.noise,
+                &scratch.bands,
+            ],
+            (st.n_nodes.div_ceil(64) as u32, n_bands as u32, batch as u32),
+        );
+
+        let base = TbEvalParams {
+            n_pts: n_data as u32,
+            n_bands: n_bands as u32,
+            n_band_nodes: st.n_nodes as u32,
+            batch: batch as u32,
+            inv_step: 1.0 / st.step,
+            weight: st.weight,
+            nugget_scale,
+            struct_scale,
+            first_struct: u32::from(s_idx == 0),
+            last_struct: u32::from(s_idx + 1 == n_structs),
+            point_offset: 0,
+            stream_tag: 1,
+        };
+        for (params, pts, out, count) in [
+            (base, &up.data_pts, &scratch.at_data, n_data),
+            (
+                TbEvalParams {
+                    n_pts: n_targets as u32,
+                    stream_tag: 2,
+                    ..base
+                },
+                &up.target_pts,
+                field_buf,
+                n_targets,
+            ),
+        ] {
+            let ep = dev.uniform("tb-eval-params", &params);
+            let (wx, wz) = fold_workgroups(count.div_ceil(64));
+            dev.dispatch(
+                encoder,
+                &pipes.eval,
+                &[&ep, pts, &scratch.dirs, &scratch.bands, keys_buf, out],
+                (wx, batch as u32, wz),
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_tb_cond_back(
+    dev: &GpuDevice,
+    cond_pipe: &wgpu::ComputePipeline,
+    encoder: &mut wgpu::CommandEncoder,
+    n_targets: usize,
+    n_data: usize,
+    batch: usize,
+    has_domains: bool,
+    data_scores: &wgpu::Buffer,
+    at_data: &wgpu::Buffer,
+    up: &TbUploadedField,
+    target_doms: &wgpu::Buffer,
+    ns_lut: &GpuNormalScoreLut,
+    field_buf: &wgpu::Buffer,
+) {
+    let params = dev.uniform(
+        "tb-cond-params",
+        &TbCondParams {
+            n_targets: n_targets as u32,
+            n_data: n_data as u32,
+            batch: batch as u32,
+            has_domains: u32::from(has_domains),
+        },
+    );
+    let (wx, wz) = fold_workgroups(n_targets.div_ceil(64));
+    dev.dispatch(
+        encoder,
+        cond_pipe,
+        &[
+            &params,
+            data_scores,
+            at_data,
+            &up.csr_offsets,
+            &up.csr_datums,
+            &up.csr_weights,
+            target_doms,
+            &ns_lut.domains,
+            &ns_lut.scores,
+            &ns_lut.values,
+            field_buf,
+        ],
+        (wx, batch as u32, wz),
+    );
+}
+
 /// Runs Turning Bands on GPU and returns the accumulated summary and kept realizations.
 pub fn run_turning_bands_gpu(
     dev: Arc<GpuDevice>,
@@ -154,77 +471,21 @@ pub fn run_turning_bands_gpu(
         ));
     }
 
-    let dirs_pipe = dev.cached_pipeline(
-        "tb-dirs",
-        || format!("{PHILOX_WGSL}\n{TB_DIRS_WGSL}"),
-        "main",
-    );
-    let noise_pipe = dev.cached_pipeline(
-        "tb-noise",
-        || format!("{PHILOX_WGSL}\n{TB_NOISE_WGSL}"),
-        "main",
-    );
-    let conv_pipe = dev.cached_pipeline("tb-convolve", || TB_CONVOLVE_WGSL.to_owned(), "main");
-    let eval_pipe = dev.cached_pipeline(
-        "tb-eval",
-        || format!("{PHILOX_WGSL}\n{TB_EVAL_WGSL}"),
-        "main",
-    );
-    let cond_pipe = dev.cached_pipeline(
-        "tb-cond-back",
-        || format!("{NORMAL_SCORE_WGSL}\n{TB_COND_BACK_WGSL}"),
-        "main",
-    );
-
+    let pipes = TbPipelines::new(&dev);
+    let cond_pipe = TbPipelines::cond_back(&dev);
     let ns_lut = GpuNormalScoreLut::new(&dev, input.tables)?;
     let mut acc =
         GpuContinuousAccumulator::new(Arc::clone(&dev), n_targets, n_reals, input.cutoffs)?;
 
-    let data_pts_buf = dev.storage_init("tb-data-pts", input.data_pts, wgpu::BufferUsages::empty());
-    let data_scores_buf = dev.storage_init(
-        "tb-data-scores",
-        input.data_scores,
-        wgpu::BufferUsages::empty(),
-    );
-    let target_pts_buf = dev.storage_init(
-        "tb-target-pts",
+    let up = TbUploadedField::upload(
+        &dev,
+        input.data_pts,
         input.target_pts,
-        wgpu::BufferUsages::empty(),
+        input.conditioning,
+        input.structures,
     );
-    let csr_offsets_buf = dev.storage_init(
-        "tb-csr-off",
-        &input.conditioning.offsets,
-        wgpu::BufferUsages::empty(),
-    );
-    let csr_datums_buf = dev.storage_init(
-        "tb-csr-dat",
-        &input.conditioning.datums,
-        wgpu::BufferUsages::empty(),
-    );
-    let csr_weights_buf = dev.storage_init(
-        "tb-csr-w",
-        &input.conditioning.weights,
-        wgpu::BufferUsages::empty(),
-    );
-    let empty_doms = [0u32; 1];
-    let target_doms_buf = dev.storage_init(
-        "tb-target-doms",
-        input.target_domains.unwrap_or(&empty_doms),
-        wgpu::BufferUsages::empty(),
-    );
-
-    let factor_bufs: Vec<wgpu::Buffer> = input
-        .structures
-        .iter()
-        .enumerate()
-        .map(|(s, st)| {
-            dev.storage_init(
-                &format!("tb-factor-{s}"),
-                &st.factor,
-                wgpu::BufferUsages::empty(),
-            )
-        })
-        .collect();
+    let data_scores_buf = dev.storage("tb-data-scores", input.data_scores);
+    let target_doms_buf = dev.storage("tb-target-doms", input.target_domains.unwrap_or(&[0u32; 1]));
 
     let max_band_nodes = input
         .structures
@@ -232,423 +493,97 @@ pub fn run_turning_bands_gpu(
         .map(|s| s.n_nodes)
         .max()
         .unwrap_or(2);
-    let factor_bytes: u64 = input
-        .structures
-        .iter()
-        .map(|s| (s.factor.len() * 4) as u64)
-        .sum();
-    let static_bytes = ns_lut.bytes()
-        + acc.bytes()
-        + factor_bytes
-        + ((n_targets + n_data) * 16
-            + n_data * 4
-            + input.conditioning.offsets.len() * 4
-            + input.conditioning.datums.len() * 8) as u64;
+    let static_bytes = ns_lut.bytes() + acc.bytes() + up.bytes + (n_data * 4) as u64;
+    let per_real_band = (n_bands * max_band_nodes * 4) as u64;
+    let per_real_field = (n_targets * 4) as u64;
+    let per_real_total =
+        per_real_field + (n_data * 4) as u64 + 2 * per_real_band + (n_bands * 16) as u64;
 
-    // Noise and band buffers are reused across structures so only the largest structure is allocated.
-    let per_real_band_bytes = (n_bands * max_band_nodes * 4) as u64;
-    let per_real_field_bytes = (n_targets * 4) as u64;
-    let per_real_total = per_real_field_bytes
-        + (n_data * 4) as u64
-        + 2 * per_real_band_bytes
-        + (n_bands * 16) as u64;
-    let largest_binding = per_real_field_bytes.max(per_real_band_bytes);
-
-    let budget = dev.budget(input.memory_budget);
-    let mut batch_cap =
-        budget.batch_size(static_bytes, per_real_total, largest_binding, n_reals, 8)?;
+    let mut batch_cap = dev.budget(input.memory_budget).batch_size(
+        static_bytes,
+        per_real_total,
+        per_real_field.max(per_real_band),
+        n_reals,
+        8,
+    )?;
     if input.max_batch > 0 {
         batch_cap = batch_cap.min(input.max_batch).max(1);
     }
-    // Keep Y dispatch well inside WebGPU 65535 limit.
     batch_cap = batch_cap.min(1024);
 
-    let dirs_buf =
-        dev.storage_empty::<[f32; 4]>("tb-dirs", batch_cap * n_bands, wgpu::BufferUsages::empty());
-    let noise_buf = dev.storage_empty::<f32>(
-        "tb-noise",
-        batch_cap * n_bands * max_band_nodes,
-        wgpu::BufferUsages::empty(),
-    );
-    let bands_buf = dev.storage_empty::<f32>(
-        "tb-bands",
-        batch_cap * n_bands * max_band_nodes,
-        wgpu::BufferUsages::empty(),
-    );
-    let at_data_buf = dev.storage_empty::<f32>(
-        "tb-at-data",
-        batch_cap * n_data,
-        wgpu::BufferUsages::empty(),
-    );
+    let scratch = TbScratch::new(&dev, batch_cap, n_bands, n_bands * max_band_nodes, n_data);
     let field_buf = dev.storage_empty::<f32>(
         "tb-field",
         batch_cap * n_targets,
         wgpu::BufferUsages::COPY_SRC,
     );
 
-    let inv_sqrt_bands = 1.0 / (n_bands as f32).sqrt();
-    let nugget = input.nugget.clamp(0.0, 1.0);
-    let struct_scale = inv_sqrt_bands * (1.0 - nugget).sqrt();
-    let nugget_scale = nugget.sqrt();
-    let n_structs = input.structures.len();
-
     let mut kept_slots: Vec<Option<Vec<f64>>> = vec![None; input.keep_indices.len()];
-
     let mut start = 0;
     while start < n_reals {
         let batch = (n_reals - start).min(batch_cap);
-        let keys: Vec<[u32; 2]> = (start..start + batch)
-            .map(|k| philox_key(realization_seed(input.seed, k as u64)))
-            .collect();
-        let keys_buf = dev.storage_init("tb-keys", &keys, wgpu::BufferUsages::empty());
+        let keys_buf = dev.keys_buf(input.seed, start, batch, None);
+        let mut encoder = dev.encoder("tb-batch-encoder");
 
-        let mut encoder = dev
-            .device()
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("tb-batch-encoder"),
-            });
-
-        // 1. Generate unit directions + projected tmin.
-        let dir_params = TbDirParams {
-            n_bands: n_bands as u32,
-            batch: batch as u32,
-            _pad0: 0,
-            _pad1: 0,
-            corners: input.corners,
-        };
-        let dir_params_buf = dev.uniform("tb-dir-params", &dir_params);
-        let dir_bg = dev.device().create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("tb-dir-bg"),
-            layout: &dirs_pipe.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: dir_params_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: keys_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: dirs_buf.as_entire_binding(),
-                },
-            ],
-        });
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("tb-dirs-pass"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&dirs_pipe);
-            pass.set_bind_group(0, &dir_bg, &[]);
-            let (wx, wy) = fold_workgroups((batch * n_bands).div_ceil(64));
-            pass.dispatch_workgroups(wx, wy, 1);
-        }
-
-        // 2. For each variogram structure: simulate bands -> evaluate at data & targets.
-        for (s_idx, st) in input.structures.iter().enumerate() {
-            let band_params = TbBandParams {
-                n_nodes: st.n_nodes as u32,
-                width: st.width as u32,
-                n_bands: n_bands as u32,
-                batch: batch as u32,
-                struct_idx: s_idx as u32,
-                _pad0: 0,
-                _pad1: 0,
-                _pad2: 0,
-            };
-            let band_params_buf = dev.uniform("tb-band-params", &band_params);
-
-            let noise_bg = dev.device().create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("tb-noise-bg"),
-                layout: &noise_pipe.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: band_params_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: keys_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: noise_buf.as_entire_binding(),
-                    },
-                ],
-            });
-            {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("tb-noise-pass"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(&noise_pipe);
-                pass.set_bind_group(0, &noise_bg, &[]);
-                let n_quads = st.n_nodes.div_ceil(4);
-                pass.dispatch_workgroups(n_quads.div_ceil(64) as u32, n_bands as u32, batch as u32);
-            }
-
-            let conv_bg = dev.device().create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("tb-conv-bg"),
-                layout: &conv_pipe.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: band_params_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: factor_bufs[s_idx].as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: noise_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: bands_buf.as_entire_binding(),
-                    },
-                ],
-            });
-            {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("tb-conv-pass"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(&conv_pipe);
-                pass.set_bind_group(0, &conv_bg, &[]);
-                pass.dispatch_workgroups(
-                    st.n_nodes.div_ceil(64) as u32,
-                    n_bands as u32,
-                    batch as u32,
-                );
-            }
-
-            let first = u32::from(s_idx == 0);
-            let last = u32::from(s_idx + 1 == n_structs);
-            let inv_step = 1.0 / st.step;
-
-            // Evaluate at conditioning data (stream_tag = 1).
-            let eval_data_params = TbEvalParams {
-                n_pts: n_data as u32,
-                n_bands: n_bands as u32,
-                n_band_nodes: st.n_nodes as u32,
-                batch: batch as u32,
-                inv_step,
-                weight: st.weight,
-                nugget_scale,
-                struct_scale,
-                first_struct: first,
-                last_struct: last,
-                point_offset: 0,
-                stream_tag: 1,
-            };
-            let eval_data_params_buf = dev.uniform("tb-eval-data-params", &eval_data_params);
-            let eval_data_bg = dev.device().create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("tb-eval-data-bg"),
-                layout: &eval_pipe.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: eval_data_params_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: data_pts_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: dirs_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: bands_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: keys_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: at_data_buf.as_entire_binding(),
-                    },
-                ],
-            });
-            {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("tb-eval-data-pass"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(&eval_pipe);
-                pass.set_bind_group(0, &eval_data_bg, &[]);
-                let (wx, wz) = fold_workgroups(n_data.div_ceil(64));
-                pass.dispatch_workgroups(wx, batch as u32, wz);
-            }
-
-            // Evaluate at targets (stream_tag = 2).
-            let eval_tgt_params = TbEvalParams {
-                n_pts: n_targets as u32,
-                n_bands: n_bands as u32,
-                n_band_nodes: st.n_nodes as u32,
-                batch: batch as u32,
-                inv_step,
-                weight: st.weight,
-                nugget_scale,
-                struct_scale,
-                first_struct: first,
-                last_struct: last,
-                point_offset: 0,
-                stream_tag: 2,
-            };
-            let eval_tgt_params_buf = dev.uniform("tb-eval-tgt-params", &eval_tgt_params);
-            let eval_tgt_bg = dev.device().create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("tb-eval-tgt-bg"),
-                layout: &eval_pipe.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: eval_tgt_params_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: target_pts_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: dirs_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: bands_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: keys_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: field_buf.as_entire_binding(),
-                    },
-                ],
-            });
-            {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("tb-eval-tgt-pass"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(&eval_pipe);
-                pass.set_bind_group(0, &eval_tgt_bg, &[]);
-                let (wx, wz) = fold_workgroups(n_targets.div_ceil(64));
-                pass.dispatch_workgroups(wx, batch as u32, wz);
-            }
-        }
-
-        // 3. Fused conditioning SpMM + normal-score back-transform (in-place on `field_buf`).
-        let cond_params = TbCondParams {
-            n_targets: n_targets as u32,
-            n_data: n_data as u32,
-            batch: batch as u32,
-            has_domains: u32::from(input.target_domains.is_some()),
-        };
-        let cond_params_buf = dev.uniform("tb-cond-params", &cond_params);
-        let cond_bg = dev.device().create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("tb-cond-bg"),
-            layout: &cond_pipe.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: cond_params_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: data_scores_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: at_data_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: csr_offsets_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: csr_datums_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: csr_weights_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: target_doms_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: ns_lut.domains.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 8,
-                    resource: ns_lut.scores.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 9,
-                    resource: ns_lut.values.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 10,
-                    resource: field_buf.as_entire_binding(),
-                },
-            ],
-        });
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("tb-cond-pass"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&cond_pipe);
-            pass.set_bind_group(0, &cond_bg, &[]);
-            let (wx, wz) = fold_workgroups(n_targets.div_ceil(64));
-            pass.dispatch_workgroups(wx, batch as u32, wz);
-        }
-
-        // 4. Accumulate continuous summary directly in VRAM.
+        encode_tb_unconditional(
+            &dev,
+            &pipes,
+            &mut encoder,
+            &scratch,
+            &up,
+            input.corners,
+            input.structures,
+            n_bands,
+            input.nugget,
+            n_data,
+            n_targets,
+            batch,
+            &keys_buf,
+            &field_buf,
+        );
+        encode_tb_cond_back(
+            &dev,
+            &cond_pipe,
+            &mut encoder,
+            n_targets,
+            n_data,
+            batch,
+            input.target_domains.is_some(),
+            &data_scores_buf,
+            &scratch.at_data,
+            &up,
+            &target_doms_buf,
+            &ns_lut,
+            &field_buf,
+        );
         acc.encode_batch(&mut encoder, &field_buf, batch, false)?;
 
-        let batch_keeps: Vec<(usize, usize)> = input
-            .keep_indices
-            .iter()
-            .enumerate()
-            .filter_map(|(pos, &k)| (k >= start && k < start + batch).then_some((pos, k - start)))
-            .collect();
-
+        let keeps = batch_keeps(input.keep_indices, start, batch);
         dev.queue().submit(Some(encoder.finish()));
 
-        // Partial PCIe readback: read only the requested realizations when sparse.
-        if !batch_keeps.is_empty() {
-            if batch_keeps.len() * 2 >= batch {
+        if !keeps.is_empty() {
+            if keeps.len() * 2 >= batch {
                 let host: Vec<f32> = dev.read_buffer(&field_buf, batch * n_targets)?;
-                for (pos, local_b) in batch_keeps {
-                    let slice = &host[local_b * n_targets..(local_b + 1) * n_targets];
-                    kept_slots[pos] = Some(slice.iter().map(|&v| f64::from(v)).collect());
+                for (pos, local_b) in keeps {
+                    let s = &host[local_b * n_targets..(local_b + 1) * n_targets];
+                    kept_slots[pos] = Some(s.iter().map(|&v| f64::from(v)).collect());
                 }
             } else {
-                for (pos, local_b) in batch_keeps {
-                    let slice: Vec<f32> =
+                for (pos, local_b) in keeps {
+                    let s: Vec<f32> =
                         dev.read_buffer_range(&field_buf, local_b * n_targets, n_targets)?;
-                    kept_slots[pos] = Some(slice.into_iter().map(f64::from).collect());
+                    kept_slots[pos] = Some(s.into_iter().map(f64::from).collect());
                 }
             }
         }
-
         start += batch;
     }
 
-    let summary = acc.finish()?;
-    let kept = kept_slots
-        .into_iter()
-        .map(|s| s.unwrap_or_default())
-        .collect();
-    Ok(GpuTurningBandsOutput { summary, kept })
+    Ok(GpuTurningBandsOutput {
+        summary: acc.finish()?,
+        kept: kept_slots
+            .into_iter()
+            .map(Option::unwrap_or_default)
+            .collect(),
+    })
 }

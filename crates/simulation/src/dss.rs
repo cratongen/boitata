@@ -772,12 +772,9 @@ impl Dss<'_> {
         memory: u64,
     ) -> Result<crate::post::ContinuousSummary> {
         use boitata_gpu::GpuDevice;
-        use boitata_gpu::accumulators::DomainTable;
         use boitata_gpu::dss::{GpuDssLookup, GpuDssSharedInput, run_dss_shared_gpu};
-        use boitata_gpu::shared::GpuSgsWave;
-        use transforms::normal::phi;
 
-        use crate::shared::{Context, datum_nodes, fallback, plan, waves};
+        use crate::shared::{Context, datum_nodes, fallback, plan};
 
         if n == 0 {
             return Err(SimError::InvalidParameters(
@@ -844,58 +841,13 @@ impl Dss<'_> {
             .par_iter()
             .map(|&m| plan(&ctx, m as usize))
             .collect::<Result<_>>()?;
-        let wave_groups = if path.is_empty() {
-            Vec::new()
-        } else {
-            waves(&path, &ctx.rank, |t| plans[t].nodes.iter().map(|&(m, _)| m))
-        };
-        let gpu_waves: Vec<GpuSgsWave> = wave_groups
-            .into_iter()
-            .map(|group| {
-                let mut nodes = Vec::with_capacity(group.len());
-                let mut offsets = Vec::with_capacity(group.len() + 1);
-                let mut nbrs = Vec::new();
-                let mut weights = Vec::new();
-                let mut constants = Vec::with_capacity(group.len());
-                let mut variances = Vec::with_capacity(group.len());
-                offsets.push(0u32);
-                for t in group {
-                    nodes.push(path[t]);
-                    let p = &plans[t];
-                    for &(nbr, w) in &p.nodes {
-                        nbrs.push(nbr);
-                        weights.push(w as f32);
-                    }
-                    offsets.push(nbrs.len() as u32);
-                    constants.push(p.constant as f32);
-                    variances.push(p.variance as f32);
-                }
-                GpuSgsWave {
-                    nodes,
-                    offsets,
-                    nbrs,
-                    weights,
-                    constants,
-                    variances,
-                }
-            })
-            .collect();
+        let gpu_waves = crate::gpu::build_sgs_gpu_waves(&path, &ctx.rank, &plans);
 
         let lookup = GpuDssLookup {
             means: d.lookup.means.iter().map(|&v| v as f32).collect(),
             variances: d.lookup.variances.iter().map(|&v| v as f32).collect(),
         };
-        let tbl = d.transform.table();
-        let first = tbl.scores.first().copied().unwrap_or(0.0);
-        let last = tbl.scores.last().copied().unwrap_or(0.0);
-        let table = DomainTable {
-            scores: tbl.scores.iter().map(|&x| x as f32).collect(),
-            values: tbl.values.iter().map(|&x| x as f32).collect(),
-            tail_lo: tbl.tails.0 as f32,
-            tail_hi: tbl.tails.1 as f32,
-            phi_first: phi(first) as f32,
-            one_minus_phi_last: (1.0 - phi(last)) as f32,
-        };
+        let table = crate::gpu::domain_table(Some(&d.transform));
         let on_datum_gpu: Vec<(u32, f32)> = on_datum
             .iter()
             .map(|&(m, k)| (m as u32, self.data_vals[k] as f32))
@@ -916,23 +868,13 @@ impl Dss<'_> {
             memory_budget: memory,
         };
         let out = run_dss_shared_gpu(dev, &input).map_err(|e| SimError::Gpu(e.to_string()))?;
-        Ok(crate::post::ContinuousSummary {
+        Ok(crate::gpu::continuous_summary_from_gpu(
             n,
-            mean: out.summary.mean,
-            variance: out.summary.variance,
-            cutoffs: options.cutoffs.clone(),
-            probability_above: out.summary.probability_above,
-            mean_above: out.summary.mean_above,
-            quantiles: vec![],
-            quantile_values: vec![],
-            tolerances: vec![],
-            precision: vec![],
-            realization_mean: out.summary.realization_mean,
-            realization_above: out.summary.realization_above,
-            kept: kept_indices,
-            realizations: out.kept,
-            grade_tonnage: None,
-        })
+            options.cutoffs.clone(),
+            out.summary,
+            kept_indices,
+            out.kept,
+        ))
     }
 
     #[cfg(not(feature = "gpu"))]

@@ -303,7 +303,7 @@ fn readings(obj: Option<&Bound<PyAny>>, what: &str) -> PyResult<Vec<[f64; 5]>> {
         .collect()
 }
 
-#[pymethods]
+crate::tabular_pymethods! {
 impl ImplicitModel {
     #[new]
     #[pyo3(signature = (engine="rbf", *, kernel="biharmonic", variogram=None, degree=1, smoothing=0.0, rotation=None, ratios=None, patch=None))]
@@ -334,35 +334,10 @@ impl ImplicitModel {
         Ok(model)
     }
 
-    /// Writes the fit inputs as Parquet columns and parameters as JSON in the
-    /// file metadata; `from_parquet` refits them to the same field.
-    fn to_parquet(&self, path: std::path::PathBuf) -> PyResult<()> {
-        persist::to_parquet(<Self as pyo3::PyClass>::NAME, self, &path)
-    }
 
-    /// Reads `to_parquet` output; raises InvalidInput on another class's file
-    /// or a newer format.
-    #[staticmethod]
-    fn from_parquet(path: std::path::PathBuf) -> PyResult<Self> {
-        let model: Self = persist::from_parquet(<Self as pyo3::PyClass>::NAME, &path)?;
-        model.check()?;
-        Ok(model)
-    }
 
-    fn _state(&self) -> PyResult<(String, Option<Columns>)> {
-        persist::state(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    fn _meta(&self) -> PyResult<String> {
-        persist::meta(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    #[staticmethod]
-    fn _from_state(meta: &str, columns: Option<Columns>) -> PyResult<Self> {
-        let model: Self = persist::from_state(<Self as pyo3::PyClass>::NAME, meta, columns)?;
-        model.check()?;
-        Ok(model)
-    }
 
     /// Parameters
     /// ----------
@@ -557,6 +532,7 @@ impl ImplicitModel {
     fn __repr__(&self) -> String {
         format!("ImplicitModel(engine={:?})", self.engine)
     }
+}
 }
 
 pub fn register(m: &Bound<PyModule>) -> PyResult<()> {

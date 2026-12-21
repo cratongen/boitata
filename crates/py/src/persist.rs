@@ -201,3 +201,66 @@ pub fn point_columns(points: impl Iterator<Item = Point> + Clone) -> Columns {
 pub fn column(name: &str, values: impl Iterator<Item = f64>) -> (String, Vec<Option<f64>>) {
     (name.to_string(), values.map(Some).collect())
 }
+
+/// Emits `#[pymethods]` with standard Parquet + pickle persistence methods for `Tabular` classes.
+#[macro_export]
+macro_rules! tabular_pymethods {
+    (impl $ty:ty { $($body:tt)* }) => {
+        #[pyo3::pymethods]
+        impl $ty {
+            /// Writes arrays as Parquet columns and parameters as JSON in the file
+            /// metadata; `from_parquet` reads it back.
+            fn to_parquet(&self, path: std::path::PathBuf) -> pyo3::PyResult<()> {
+                $crate::persist::to_parquet(<Self as pyo3::PyClass>::NAME, self, &path)
+            }
+
+            /// Reads `to_parquet` output; raises InvalidInput on another class's file
+            /// or a newer format.
+            #[staticmethod]
+            fn from_parquet(path: std::path::PathBuf) -> pyo3::PyResult<Self> {
+                $crate::persist::from_parquet(<Self as pyo3::PyClass>::NAME, &path)
+            }
+
+            fn _state(&self) -> pyo3::PyResult<(String, Option<$crate::persist::Columns>)> {
+                $crate::persist::state(<Self as pyo3::PyClass>::NAME, self)
+            }
+
+            fn _meta(&self) -> pyo3::PyResult<String> {
+                $crate::persist::meta(<Self as pyo3::PyClass>::NAME, self)
+            }
+
+            #[staticmethod]
+            fn _from_state(
+                meta: &str,
+                columns: Option<$crate::persist::Columns>,
+            ) -> pyo3::PyResult<Self> {
+                $crate::persist::from_state(<Self as pyo3::PyClass>::NAME, meta, columns)
+            }
+
+            $($body)*
+        }
+    };
+}
+
+/// Emits `#[pymethods]` with standard `to_json` / `from_json` methods.
+#[macro_export]
+macro_rules! json_pymethods {
+    (impl $ty:ty { $($body:tt)* }) => {
+        #[pyo3::pymethods]
+        impl $ty {
+            /// Writes parameters as JSON; `from_json` reads it back.
+            fn to_json(&self) -> pyo3::PyResult<String> {
+                $crate::persist::to_json(self)
+            }
+
+            /// Reads `to_json` output; raises InvalidInput on another class's file
+            /// or a newer format.
+            #[staticmethod]
+            fn from_json(text: &str) -> pyo3::PyResult<Self> {
+                $crate::persist::from_json(text)
+            }
+
+            $($body)*
+        }
+    };
+}

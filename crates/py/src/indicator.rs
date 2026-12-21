@@ -124,7 +124,7 @@ pub struct MultipleIndicatorKriging {
     unit: Option<String>,
 }
 
-#[pymethods]
+crate::tabular_pymethods! {
 impl MultipleIndicatorKriging {
     #[new]
     #[pyo3(signature = (variogram, search, thresholds, *, simple=false, tails=None, interpolation="global", upper_tail=None))]
@@ -442,36 +442,16 @@ impl MultipleIndicatorKriging {
         ))
     }
 
-    /// Writes samples and weights as Parquet columns and parameters as JSON in
-    /// the file metadata; `from_parquet` reads it back.
-    fn to_parquet(&self, path: std::path::PathBuf) -> PyResult<()> {
-        persist::to_parquet(<Self as pyo3::PyClass>::NAME, self, &path)
-    }
 
-    /// Reads `to_parquet` output; raises InvalidInput on another class's file
-    /// or a newer format.
-    #[staticmethod]
-    fn from_parquet(path: std::path::PathBuf) -> PyResult<Self> {
-        persist::from_parquet(<Self as pyo3::PyClass>::NAME, &path)
-    }
 
-    fn _state(&self) -> PyResult<(String, Option<Columns>)> {
-        persist::state(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    fn _meta(&self) -> PyResult<String> {
-        persist::meta(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    #[staticmethod]
-    fn _from_state(meta: &str, columns: Option<Columns>) -> PyResult<Self> {
-        persist::from_state(<Self as pyo3::PyClass>::NAME, meta, columns)
-    }
 
     #[getter]
     fn thresholds(&self) -> Vec<f64> {
         self.model.thresholds.clone()
     }
+}
 }
 
 fn disc((nx, ny, nz): (usize, usize, usize)) -> Discretization {
@@ -532,33 +512,12 @@ impl Tabular for MultipleIndicatorKriging {
 #[pyclass(module = "boitata", name = "IndicatorSummary", frozen)]
 pub struct IndicatorSummary(pub(crate) CoreSummary, pub(crate) Option<String>);
 
-#[pymethods]
+crate::tabular_pymethods! {
 impl IndicatorSummary {
-    /// Writes arrays as Parquet columns and parameters as JSON in the file
-    /// metadata; `from_parquet` reads it back.
-    fn to_parquet(&self, path: std::path::PathBuf) -> PyResult<()> {
-        persist::to_parquet(<Self as pyo3::PyClass>::NAME, self, &path)
-    }
 
-    /// Reads `to_parquet` output; raises InvalidInput on another class's file
-    /// or a newer format.
-    #[staticmethod]
-    fn from_parquet(path: std::path::PathBuf) -> PyResult<Self> {
-        persist::from_parquet(<Self as pyo3::PyClass>::NAME, &path)
-    }
 
-    fn _state(&self) -> PyResult<(String, Option<Columns>)> {
-        persist::state(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    fn _meta(&self) -> PyResult<String> {
-        persist::meta(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    #[staticmethod]
-    fn _from_state(meta: &str, columns: Option<Columns>) -> PyResult<Self> {
-        persist::from_state(<Self as pyo3::PyClass>::NAME, meta, columns)
-    }
 
     /// Mean of the conditional distribution (E-type estimate).
     #[getter]
@@ -652,6 +611,7 @@ impl IndicatorSummary {
             &self.0.correction,
         ))
     }
+}
 }
 
 #[derive(Serialize, Deserialize)]

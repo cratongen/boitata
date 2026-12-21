@@ -8,6 +8,7 @@ use wgpu::util::DeviceExt;
 
 use crate::GpuInfo;
 use crate::error::{GpuError, Result};
+use boitata_core::rng::{philox_key, realization_seed};
 
 /// Default VRAM budget when caller leaves `memory_budget == 0`.
 const FALLBACK_VRAM_BUDGET: u64 = 2 << 30;
@@ -259,6 +260,161 @@ impl GpuDevice {
             })
     }
 
+    /// Allocates a read/write storage buffer initialized with `data` and no extra usages.
+    pub fn storage<T: Pod>(&self, label: &str, data: &[T]) -> wgpu::Buffer {
+        self.storage_init(label, data, wgpu::BufferUsages::empty())
+    }
+
+    /// Creates a command encoder with an optional label.
+    pub fn encoder(&self, label: &str) -> wgpu::CommandEncoder {
+        self.device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) })
+    }
+
+    /// Encodes a single compute pass binding `buffers` at slots `0..buffers.len()`.
+    pub fn dispatch(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        pipeline: &wgpu::ComputePipeline,
+        buffers: &[&wgpu::Buffer],
+        wg: (u32, u32, u32),
+    ) {
+        let entries: Vec<_> = buffers
+            .iter()
+            .enumerate()
+            .map(|(i, b)| wgpu::BindGroupEntry {
+                binding: i as u32,
+                resource: b.as_entire_binding(),
+            })
+            .collect();
+        self.dispatch_entries(encoder, pipeline, &entries, wg);
+    }
+
+    /// Encodes a single compute pass with explicit `(binding_index, buffer)` pairs.
+    pub fn dispatch_indexed(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        pipeline: &wgpu::ComputePipeline,
+        buffers: &[(u32, &wgpu::Buffer)],
+        wg: (u32, u32, u32),
+    ) {
+        let entries: Vec<_> = buffers
+            .iter()
+            .map(|&(binding, b)| wgpu::BindGroupEntry {
+                binding,
+                resource: b.as_entire_binding(),
+            })
+            .collect();
+        self.dispatch_entries(encoder, pipeline, &entries, wg);
+    }
+
+    fn dispatch_entries(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        pipeline: &wgpu::ComputePipeline,
+        entries: &[wgpu::BindGroupEntry<'_>],
+        wg: (u32, u32, u32),
+    ) {
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries,
+        });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &bg, &[]);
+        pass.dispatch_workgroups(wg.0, wg.1, wg.2);
+    }
+
+    /// Maps a `MAP_READ` staging buffer synchronously and copies out its contents.
+    pub fn map_read<T: Pod>(&self, staging: &wgpu::Buffer) -> Result<Vec<T>> {
+        let slice = staging.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| GpuError::Readback(format!("{e:?}")))?;
+        rx.recv()
+            .map_err(|e| GpuError::Readback(e.to_string()))?
+            .map_err(|e| GpuError::Readback(e.to_string()))?;
+        let data = slice
+            .get_mapped_range()
+            .map_err(|e| GpuError::Readback(e.to_string()))?;
+        let out: Vec<T> = bytemuck::cast_slice(&data).to_vec();
+        drop(data);
+        staging.unmap();
+        Ok(out)
+    }
+
+    /// Uploads Philox keys for realizations `start..start + batch`.
+    pub(crate) fn keys_buf(
+        &self,
+        seed: u64,
+        start: usize,
+        batch: usize,
+        sub_seed: Option<u64>,
+    ) -> wgpu::Buffer {
+        let keys: Vec<[u32; 2]> = (start..start + batch)
+            .map(|k| {
+                let s = realization_seed(seed, k as u64);
+                philox_key(sub_seed.map_or(s, |sub| realization_seed(s, sub)))
+            })
+            .collect();
+        self.storage("philox-keys", &keys)
+    }
+
+    /// Reads kept realizations from a node-major `f32` buffer `[node * batch + b]`.
+    pub(crate) fn read_kept_node_major_f32(
+        &self,
+        buf: &wgpu::Buffer,
+        n_nodes: usize,
+        batch: usize,
+        keeps: &[(usize, usize)],
+        slots: &mut [Option<Vec<f64>>],
+    ) -> Result<()> {
+        if keeps.is_empty() {
+            return Ok(());
+        }
+        let host: Vec<f32> = self.read_buffer(buf, n_nodes * batch)?;
+        for &(out_idx, local_b) in keeps {
+            slots[out_idx] = Some(
+                (0..n_nodes)
+                    .map(|node| f64::from(host[node * batch + local_b]))
+                    .collect(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Reads kept realizations from a packed 4-per-`u32` categorical buffer `[node * words + w]`.
+    pub(crate) fn read_kept_packed_cats<T: From<u8>>(
+        &self,
+        buf: &wgpu::Buffer,
+        n_nodes: usize,
+        words_per_node: usize,
+        keeps: &[(usize, usize)],
+        slots: &mut [Option<Vec<T>>],
+    ) -> Result<()> {
+        if keeps.is_empty() {
+            return Ok(());
+        }
+        let host: Vec<u32> = self.read_buffer(buf, n_nodes * words_per_node)?;
+        for &(out_idx, local_b) in keeps {
+            let word = local_b >> 2;
+            let shift = (local_b & 3) * 8;
+            slots[out_idx] = Some(
+                (0..n_nodes)
+                    .map(|node| {
+                        T::from(((host[node * words_per_node + word] >> shift) & 0xFF) as u8)
+                    })
+                    .collect(),
+            );
+        }
+        Ok(())
+    }
+
     /// Copies `len` elements of `T` starting at element `offset` from `src` to host memory.
     pub fn read_buffer_range<T: Pod>(
         &self,
@@ -278,33 +434,10 @@ impl GpuDevice {
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("boitata-readback-copy"),
-            });
+        let mut encoder = self.encoder("boitata-readback-copy");
         encoder.copy_buffer_to_buffer(src, byte_offset, &staging, 0, byte_len);
         self.queue.submit(Some(encoder.finish()));
-
-        let slice = staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |res| {
-            let _ = tx.send(res);
-        });
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| GpuError::Readback(format!("{e:?}")))?;
-        rx.recv()
-            .map_err(|e| GpuError::Readback(e.to_string()))?
-            .map_err(|e| GpuError::Readback(e.to_string()))?;
-
-        let data = slice
-            .get_mapped_range()
-            .map_err(|e| GpuError::Readback(e.to_string()))?;
-        let out: Vec<T> = bytemuck::cast_slice(&data).to_vec();
-        drop(data);
-        staging.unmap();
-        Ok(out)
+        self.map_read(&staging)
     }
 
     /// Copies `len` elements of `T` from `src` back to host memory synchronously.

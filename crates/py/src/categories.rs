@@ -61,7 +61,7 @@ fn codes(obj: &Bound<PyAny>) -> PyResult<Vec<Option<u32>>> {
         .collect()
 }
 
-#[pymethods]
+crate::json_pymethods! {
 impl Categories {
     #[new]
     #[pyo3(signature = (names, *, colors=None, mapping=None, other=None))]
@@ -175,20 +175,12 @@ impl Categories {
         self.0.mapping().clone()
     }
 
-    fn to_json(&self) -> PyResult<String> {
-        crate::persist::to_json(self)
-    }
 
-    /// Reads `to_json` output; raises InvalidInput on another class's JSON
-    /// or a newer format.
-    #[staticmethod]
-    fn from_json(text: &str) -> PyResult<Self> {
-        crate::persist::from_json(text)
-    }
 
     fn __len__(&self) -> usize {
         self.0.len()
     }
+}
 }
 
 /// Names and per-row codes, None for null, of `labels`: encoded by `scheme`,

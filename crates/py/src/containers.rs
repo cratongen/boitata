@@ -71,12 +71,137 @@ fn core_error(e: boitata_core::Error) -> PyErr {
     invalid(e)
 }
 
+macro_rules! container_pymethods {
+    (impl $py_ty:ident ($inner:ident) { $($body:tt)* }) => {
+        #[pymethods]
+        impl $py_ty {
+            /// ``(min, max)`` corners, None when empty.
+            #[getter]
+            fn bounds(&self) -> Option<([f64; 3], [f64; 3])> {
+                self.0.bounds()
+            }
+
+            #[getter]
+            fn attributes(&self) -> Table {
+                Table(self.0.attributes().clone())
+            }
+
+            #[getter]
+            fn crs(&self) -> Option<String> {
+                self.0.crs.clone()
+            }
+
+            /// Unit of the coordinates, such as ``m`` or ``ft``; None when not declared.
+            #[getter]
+            fn length_unit(&self) -> Option<String> {
+                self.0.length_unit.clone()
+            }
+
+            /// A copy with the coordinates converted to `unit`, the new length unit.
+            ///
+            /// Parameters
+            /// ----------
+            /// unit : str
+            ///     A length unit, such as ``m`` or ``ft``.
+            /// crs : str, optional
+            ///     The CRS of the converted coordinates; required when the
+            ///     coordinates have a CRS, which a change of unit changes.
+            ///
+            /// Raises
+            /// ------
+            /// InvalidInput
+            ///     Without a length unit to convert from, or with a CRS and no `crs`.
+            #[pyo3(signature = (unit, *, crs=None))]
+            fn to_length_unit(&self, unit: &str, crs: Option<String>) -> PyResult<Self> {
+                Ok(Self(self.0.to_length_unit(unit, crs).map_err(invalid)?))
+            }
+
+            /// New container with the attribute `name` added or replaced: numbers (NaN
+            /// is null) or text (None is null). The column takes `unit`, or else the
+            /// unit `values` carries.
+            #[pyo3(signature = (name, values, *, unit=None))]
+            fn with_column(
+                &self,
+                name: &str,
+                values: &Bound<PyAny>,
+                unit: Option<&str>,
+            ) -> PyResult<Self> {
+                let column = crate::blocks::attribute(values, self.0.len())?;
+                let out = self.0.with_column(name, column).map_err(core_error)?;
+                let attributes = crate::units::set(out.attributes(), name, values, unit)?;
+                Ok(Self(out.with_attributes(attributes).map_err(core_error)?))
+            }
+
+            /// New container with the columns of `data`, a dict or table, added or replaced.
+            fn with_columns(&self, data: &Bound<PyAny>) -> PyResult<Self> {
+                Ok(Self(with_columns(
+                    self.0.clone(),
+                    data,
+                    $inner::with_column,
+                    $inner::attributes,
+                    $inner::with_attributes,
+                )?))
+            }
+
+            /// Units of the attributes that have one; see `Table.units`.
+            #[getter]
+            fn units<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+                crate::table::units(py, self.0.attributes())
+            }
+
+            /// New container with the units of `units`, column name to unit; None removes one.
+            fn with_units(
+                &self,
+                units: std::collections::HashMap<String, Option<String>>,
+            ) -> PyResult<Self> {
+                let table = crate::table::with_units(self.0.attributes(), units)?;
+                Ok(Self(self.0.with_attributes(table).map_err(core_error)?))
+            }
+
+            /// New container with `column` converted to unit `to`; see `Table.convert_units`.
+            #[pyo3(signature = (column, *, to))]
+            fn convert_units(&self, column: &str, to: &str) -> PyResult<Self> {
+                let table = crate::table::convert_units(self.0.attributes(), column, to)?;
+                Ok(Self(self.0.with_attributes(table).map_err(core_error)?))
+            }
+
+            /// New container with `table` as the attributes, one row per element.
+            fn with_attributes(&self, table: &Bound<PyAny>) -> PyResult<Self> {
+                Ok(Self(
+                    self.0
+                        .with_attributes(to_batch(table)?)
+                        .map_err(core_error)?,
+                ))
+            }
+
+            fn __getitem__<'py>(&self, py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+                column(py, self.0.attributes(), name)
+            }
+
+            fn __len__(&self) -> usize {
+                self.0.len()
+            }
+
+            #[pyo3(signature = (requested_schema=None))]
+            fn __arrow_c_stream__<'py>(
+                &self,
+                py: Python<'py>,
+                requested_schema: Option<Bound<'py, PyCapsule>>,
+            ) -> PyArrowResult<Bound<'py, PyCapsule>> {
+                arrow_c_stream(py, &self.to_table()?.0, requested_schema)
+            }
+
+            $($body)*
+        }
+    };
+}
+
 /// Scattered samples: coordinates plus an attribute table.
 #[pyclass(module = "boitata", name = "PointSet", frozen)]
 pub struct PyPointSet(pub PointSet);
 
-#[pymethods]
-impl PyPointSet {
+container_pymethods! {
+impl PyPointSet (PointSet) {
     #[new]
     #[pyo3(signature = (coords, attributes=None, *, crs=None, length_unit=None))]
     fn new(
@@ -120,28 +245,6 @@ impl PyPointSet {
         coords_array(py, self.0.coords())
     }
 
-    /// ``(min, max)`` corners, None when empty.
-    #[getter]
-    fn bounds(&self) -> Option<([f64; 3], [f64; 3])> {
-        self.0.bounds()
-    }
-
-    #[getter]
-    fn attributes(&self) -> Table {
-        Table(self.0.attributes().clone())
-    }
-
-    #[getter]
-    fn crs(&self) -> Option<String> {
-        self.0.crs.clone()
-    }
-
-    /// Unit of the coordinates, such as ``m`` or ``ft``; None when not declared.
-    #[getter]
-    fn length_unit(&self) -> Option<String> {
-        self.0.length_unit.clone()
-    }
-
     /// A copy in the CRS `target`, an EPSG code such as ``EPSG:4326``.
     ///
     /// Geographic and UTM CRSs on WGS 84, SIRGAS 2000, SAD69, NAD83, ETRS89 and
@@ -168,78 +271,6 @@ impl PyPointSet {
         Ok(Self(self.0.to_crs(target).map_err(invalid)?))
     }
 
-    /// A copy with the coordinates converted to `unit`, the new length unit.
-    ///
-    /// Parameters
-    /// ----------
-    /// unit : str
-    ///     A length unit, such as ``m`` or ``ft``.
-    /// crs : str, optional
-    ///     The CRS of the converted coordinates; required when the
-    ///     coordinates have a CRS, which a change of unit changes.
-    ///
-    /// Raises
-    /// ------
-    /// InvalidInput
-    ///     Without a length unit to convert from, or with a CRS and no `crs`.
-    #[pyo3(signature = (unit, *, crs=None))]
-    fn to_length_unit(&self, unit: &str, crs: Option<String>) -> PyResult<Self> {
-        Ok(Self(self.0.to_length_unit(unit, crs).map_err(invalid)?))
-    }
-
-    /// New point set with the attribute `name` added or replaced: numbers (NaN
-    /// is null) or text (None is null). The column takes `unit`, or else the
-    /// unit `values` carries.
-    #[pyo3(signature = (name, values, *, unit=None))]
-    fn with_column(&self, name: &str, values: &Bound<PyAny>, unit: Option<&str>) -> PyResult<Self> {
-        let column = crate::blocks::attribute(values, self.0.len())?;
-        let out = self.0.with_column(name, column).map_err(core_error)?;
-        let attributes = crate::units::set(out.attributes(), name, values, unit)?;
-        Ok(Self(out.with_attributes(attributes).map_err(core_error)?))
-    }
-
-    /// New point set with the columns of `data`, a dict or table, added or replaced.
-    fn with_columns(&self, data: &Bound<PyAny>) -> PyResult<Self> {
-        Ok(Self(with_columns(
-            self.0.clone(),
-            data,
-            PointSet::with_column,
-            PointSet::attributes,
-            PointSet::with_attributes,
-        )?))
-    }
-
-    /// Units of the attributes that have one; see `Table.units`.
-    #[getter]
-    fn units<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        crate::table::units(py, self.0.attributes())
-    }
-
-    /// New point set with the units of `units`, column name to unit; None removes one.
-    fn with_units(
-        &self,
-        units: std::collections::HashMap<String, Option<String>>,
-    ) -> PyResult<Self> {
-        let table = crate::table::with_units(self.0.attributes(), units)?;
-        Ok(Self(self.0.with_attributes(table).map_err(core_error)?))
-    }
-
-    /// New point set with `column` converted to unit `to`; see `Table.convert_units`.
-    #[pyo3(signature = (column, *, to))]
-    fn convert_units(&self, column: &str, to: &str) -> PyResult<Self> {
-        let table = crate::table::convert_units(self.0.attributes(), column, to)?;
-        Ok(Self(self.0.with_attributes(table).map_err(core_error)?))
-    }
-
-    /// New point set with `table` as the attributes, one row per point.
-    fn with_attributes(&self, table: &Bound<PyAny>) -> PyResult<Self> {
-        Ok(Self(
-            self.0
-                .with_attributes(to_batch(table)?)
-                .map_err(core_error)?,
-        ))
-    }
-
     /// Points where `mask` is true.
     fn filter(&self, mask: PyReadonlyArray1<bool>) -> PyResult<Self> {
         let mask = mask.as_array().to_vec();
@@ -261,24 +292,7 @@ impl PyPointSet {
     fn to_table(&self) -> PyResult<Table> {
         Ok(Table(self.0.to_table().map_err(core_error)?))
     }
-
-    fn __getitem__<'py>(&self, py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
-        column(py, self.0.attributes(), name)
-    }
-
-    fn __len__(&self) -> usize {
-        self.0.len()
-    }
-
-    #[pyo3(signature = (requested_schema=None))]
-    fn __arrow_c_stream__<'py>(
-        &self,
-        py: Python<'py>,
-        requested_schema: Option<Bound<'py, PyCapsule>>,
-    ) -> PyArrowResult<Bound<'py, PyCapsule>> {
-        let table = self.0.to_table().map_err(core_error)?;
-        arrow_c_stream(py, &table, requested_schema)
-    }
+}
 }
 
 #[derive(FromPyObject)]
@@ -381,8 +395,8 @@ impl PyPolylines {
     }
 }
 
-#[pymethods]
-impl PyPolylines {
+container_pymethods! {
+impl PyPolylines (Polylines) {
     #[new]
     #[pyo3(signature = (parts, *, closed=Closed::All(false), features=None, attributes=None, crs=None, length_unit=None))]
     fn new(
@@ -455,22 +469,6 @@ impl PyPolylines {
         PyArray1::from_iter(py, ids)
     }
 
-    #[getter]
-    fn attributes(&self) -> Table {
-        Table(self.0.attributes().clone())
-    }
-
-    #[getter]
-    fn crs(&self) -> Option<String> {
-        self.0.crs.clone()
-    }
-
-    /// Unit of the coordinates, such as ``m`` or ``ft``; None when not declared.
-    #[getter]
-    fn length_unit(&self) -> Option<String> {
-        self.0.length_unit.clone()
-    }
-
     /// A copy in the CRS `target`, an EPSG code such as ``EPSG:4326``.
     ///
     /// Geographic and UTM CRSs on WGS 84, SIRGAS 2000, SAD69, NAD83, ETRS89 and
@@ -497,72 +495,6 @@ impl PyPolylines {
         Ok(Self(self.0.to_crs(target).map_err(invalid)?))
     }
 
-    /// A copy with the coordinates converted to `unit`, the new length unit.
-    ///
-    /// Parameters
-    /// ----------
-    /// unit : str
-    ///     A length unit, such as ``m`` or ``ft``.
-    /// crs : str, optional
-    ///     The CRS of the converted coordinates; required when the
-    ///     coordinates have a CRS, which a change of unit changes.
-    ///
-    /// Raises
-    /// ------
-    /// InvalidInput
-    ///     Without a length unit to convert from, or with a CRS and no `crs`.
-    #[pyo3(signature = (unit, *, crs=None))]
-    fn to_length_unit(&self, unit: &str, crs: Option<String>) -> PyResult<Self> {
-        Ok(Self(self.0.to_length_unit(unit, crs).map_err(invalid)?))
-    }
-
-    /// New polylines with the per-feature attribute `name` added or replaced,
-    /// in `unit` or else the unit `values` carries.
-    #[pyo3(signature = (name, values, *, unit=None))]
-    fn with_column(&self, name: &str, values: &Bound<PyAny>, unit: Option<&str>) -> PyResult<Self> {
-        let column = crate::blocks::attribute(values, self.0.len())?;
-        let out = self.0.with_column(name, column).map_err(core_error)?;
-        let attributes = crate::units::set(out.attributes(), name, values, unit)?;
-        Ok(Self(out.with_attributes(attributes).map_err(core_error)?))
-    }
-
-    /// Units of the attributes that have one; see `Table.units`.
-    #[getter]
-    fn units<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        crate::table::units(py, self.0.attributes())
-    }
-
-    /// New polylines with the units of `units`, column name to unit; None removes one.
-    fn with_units(
-        &self,
-        units: std::collections::HashMap<String, Option<String>>,
-    ) -> PyResult<Self> {
-        let table = crate::table::with_units(self.0.attributes(), units)?;
-        Ok(Self(self.0.with_attributes(table).map_err(core_error)?))
-    }
-
-    /// New polylines with `column` converted to unit `to`; see `Table.convert_units`.
-    #[pyo3(signature = (column, *, to))]
-    fn convert_units(&self, column: &str, to: &str) -> PyResult<Self> {
-        let table = crate::table::convert_units(self.0.attributes(), column, to)?;
-        Ok(Self(self.0.with_attributes(table).map_err(core_error)?))
-    }
-
-    /// New polylines with `table` as the attributes, one row per feature.
-    fn with_attributes(&self, table: &Bound<PyAny>) -> PyResult<Self> {
-        Ok(Self(
-            self.0
-                .with_attributes(to_batch(table)?)
-                .map_err(core_error)?,
-        ))
-    }
-
-    /// ``(min, max)`` corners, None when empty.
-    #[getter]
-    fn bounds(&self) -> Option<([f64; 3], [f64; 3])> {
-        self.0.bounds()
-    }
-
     /// Features where `mask` is true.
     fn filter(&self, mask: PyReadonlyArray1<bool>) -> PyResult<Self> {
         Ok(Self(
@@ -570,18 +502,6 @@ impl PyPolylines {
                 .filter(mask.as_slice().map_err(invalid)?)
                 .map_err(core_error)?,
         ))
-    }
-
-    /// New polylines with the per-feature columns of `data`, a dict or table,
-    /// added or replaced.
-    fn with_columns(&self, data: &Bound<PyAny>) -> PyResult<Self> {
-        Ok(Self(with_columns(
-            self.0.clone(),
-            data,
-            Polylines::with_column,
-            Polylines::attributes,
-            Polylines::with_attributes,
-        )?))
     }
 
     /// One point per vertex with ``feature`` and ``part`` indices and the
@@ -707,14 +627,6 @@ impl PyPolylines {
         PyArray1::from_vec(py, self.0.area())
     }
 
-    fn __getitem__<'py>(&self, py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
-        column(py, self.0.attributes(), name)
-    }
-
-    fn __len__(&self) -> usize {
-        self.0.len()
-    }
-
     /// Builds polylines from a long table with one row per vertex.
     ///
     /// Parameters
@@ -768,16 +680,7 @@ impl PyPolylines {
     fn to_table(&self) -> PyResult<Table> {
         Ok(Table(self.0.to_table().map_err(core_error)?))
     }
-
-    #[pyo3(signature = (requested_schema=None))]
-    fn __arrow_c_stream__<'py>(
-        &self,
-        py: Python<'py>,
-        requested_schema: Option<Bound<'py, PyCapsule>>,
-    ) -> PyArrowResult<Bound<'py, PyCapsule>> {
-        let table = self.0.to_table().map_err(core_error)?;
-        arrow_c_stream(py, &table, requested_schema)
-    }
+}
 }
 
 /// Regular or masked grid of blocks, 2D or 3D, optionally rotated.
@@ -788,8 +691,8 @@ impl PyPolylines {
 #[pyclass(module = "boitata", name = "BlockModel", frozen)]
 pub struct PyBlockModel(pub BlockModel);
 
-#[pymethods]
-impl PyBlockModel {
+container_pymethods! {
+impl PyBlockModel (BlockModel) {
     /// `origin` is the corner of the first cell; `rotation` is azimuth, dip,
     /// rake in degrees. Pass `index` (sorted cell indices) for a masked model.
     #[new]
@@ -851,17 +754,6 @@ impl PyBlockModel {
         self.0.geometry().rotation
     }
 
-    #[getter]
-    fn crs(&self) -> Option<String> {
-        self.0.crs.clone()
-    }
-
-    /// Unit of the coordinates, such as ``m`` or ``ft``; None when not declared.
-    #[getter]
-    fn length_unit(&self) -> Option<String> {
-        self.0.length_unit.clone()
-    }
-
     /// A copy in the CRS `target`, an EPSG code such as ``EPSG:4326``.
     ///
     /// Geographic and UTM CRSs on WGS 84, SIRGAS 2000, SAD69, NAD83, ETRS89 and
@@ -890,25 +782,6 @@ impl PyBlockModel {
             boitata_core::Reprojected::Blocks(m) => Py::new(py, Self(m))?.into_any(),
             boitata_core::Reprojected::Points(p) => Py::new(py, PyPointSet(p))?.into_any(),
         })
-    }
-
-    /// A copy with the coordinates converted to `unit`, the new length unit.
-    ///
-    /// Parameters
-    /// ----------
-    /// unit : str
-    ///     A length unit, such as ``m`` or ``ft``.
-    /// crs : str, optional
-    ///     The CRS of the converted coordinates; required when the
-    ///     coordinates have a CRS, which a change of unit changes.
-    ///
-    /// Raises
-    /// ------
-    /// InvalidInput
-    ///     Without a length unit to convert from, or with a CRS and no `crs`.
-    #[pyo3(signature = (unit, *, crs=None))]
-    fn to_length_unit(&self, unit: &str, crs: Option<String>) -> PyResult<Self> {
-        Ok(Self(self.0.to_length_unit(unit, crs).map_err(invalid)?))
     }
 
     /// Parent cell index of each row (masked or sub-blocked), or `None` when regular.
@@ -983,12 +856,6 @@ impl PyBlockModel {
         Ok(Self(model))
     }
 
-    /// ``(min, max)`` corners, None without rows.
-    #[getter]
-    fn bounds(&self) -> Option<([f64; 3], [f64; 3])> {
-        self.0.bounds()
-    }
-
     /// `(n, 3)` cell centers in world coordinates.
     #[getter]
     fn coords<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
@@ -1030,68 +897,10 @@ impl PyBlockModel {
         Ok(rows.into_pyarray(py))
     }
 
-    #[getter]
-    fn attributes(&self) -> Table {
-        Table(self.0.attributes().clone())
-    }
-
-    /// Units of the attributes that have one; see `Table.units`.
-    #[getter]
-    fn units<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        crate::table::units(py, self.0.attributes())
-    }
-
-    /// New model with the units of `units`, column name to unit; None removes one.
-    fn with_units(
-        &self,
-        units: std::collections::HashMap<String, Option<String>>,
-    ) -> PyResult<Self> {
-        let table = crate::table::with_units(self.0.attributes(), units)?;
-        Ok(Self(self.0.with_attributes(table).map_err(core_error)?))
-    }
-
-    /// New model with `column` converted to unit `to`; see `Table.convert_units`.
-    #[pyo3(signature = (column, *, to))]
-    fn convert_units(&self, column: &str, to: &str) -> PyResult<Self> {
-        let table = crate::table::convert_units(self.0.attributes(), column, to)?;
-        Ok(Self(self.0.with_attributes(table).map_err(core_error)?))
-    }
-
-    /// New model with `table` as the attributes, one row per block.
-    fn with_attributes(&self, table: &Bound<PyAny>) -> PyResult<Self> {
-        Ok(Self(
-            self.0
-                .with_attributes(to_batch(table)?)
-                .map_err(core_error)?,
-        ))
-    }
-
     /// Rows where `mask` is true; the result is masked.
     fn filter(&self, mask: PyReadonlyArray1<bool>) -> PyResult<Self> {
         let keep = BooleanArray::from(mask.as_array().to_vec());
         Ok(Self(self.0.mask(&keep).map_err(core_error)?))
-    }
-
-    /// New model with the attribute `name` added or replaced: numbers (NaN is
-    /// null) or text (None is null). The column takes `unit`, or else the unit
-    /// `values` carries.
-    #[pyo3(signature = (name, values, *, unit=None))]
-    fn with_column(&self, name: &str, values: &Bound<PyAny>, unit: Option<&str>) -> PyResult<Self> {
-        let column = crate::blocks::attribute(values, self.0.len())?;
-        let out = self.0.with_column(name, column).map_err(core_error)?;
-        let attributes = crate::units::set(out.attributes(), name, values, unit)?;
-        Ok(Self(out.with_attributes(attributes).map_err(core_error)?))
-    }
-
-    /// New model with the columns of `data`, a dict or table, added or replaced.
-    fn with_columns(&self, data: &Bound<PyAny>) -> PyResult<Self> {
-        Ok(Self(with_columns(
-            self.0.clone(),
-            data,
-            BlockModel::with_column,
-            BlockModel::attributes,
-            BlockModel::with_attributes,
-        )?))
     }
 
     /// Nodes discretizing every block, e.g. targets for ``simulate(blocks=)``.
@@ -1327,23 +1136,7 @@ impl PyBlockModel {
             PointSet::new(self.0.centroids(), self.0.attributes().clone()).map_err(core_error)?;
         Ok(Table(points.to_table().map_err(core_error)?))
     }
-
-    fn __getitem__<'py>(&self, py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
-        column(py, self.0.attributes(), name)
-    }
-
-    fn __len__(&self) -> usize {
-        self.0.len()
-    }
-
-    #[pyo3(signature = (requested_schema=None))]
-    fn __arrow_c_stream__<'py>(
-        &self,
-        py: Python<'py>,
-        requested_schema: Option<Bound<'py, PyCapsule>>,
-    ) -> PyArrowResult<Bound<'py, PyCapsule>> {
-        arrow_c_stream(py, &self.to_table()?.0, requested_schema)
-    }
+}
 }
 
 impl PyBlockModel {

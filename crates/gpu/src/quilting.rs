@@ -219,33 +219,7 @@ fn encode_fft_3d(
                 } else {
                     (&scratch.pong, &scratch.ping)
                 };
-                let bg = dev.device().create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("fft-stage-bg"),
-                    layout: &pipeline.get_bind_group_layout(0),
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: params_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: src.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: dst.as_entire_binding(),
-                        },
-                    ],
-                });
-                {
-                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                        label: Some("fft-stage-pass"),
-                        timestamp_writes: None,
-                    });
-                    pass.set_pipeline(pipeline);
-                    pass.set_bind_group(0, &bg, &[]);
-                    pass.dispatch_workgroups(wx, wy, 1);
-                }
+                dev.dispatch(encoder, pipeline, &[&params_buf, src, dst], (wx, wy, 1));
                 in_ping = !in_ping;
             }
         }
@@ -639,69 +613,23 @@ impl GpuQuiltingContext {
                 _p2: 0,
             };
             let params_buf = self.dev.uniform("quilting-cost-params", &params);
-            let offsets_buf = self.dev.storage_init(
-                "quilting-cmp-offsets",
-                term.cmp_offsets,
-                wgpu::BufferUsages::empty(),
+            let offsets_buf = self.dev.storage("quilting-cmp-offsets", term.cmp_offsets);
+            let values_buf = self.dev.storage("quilting-cmp-values", term.cmp_values);
+            let weights_buf = self.dev.storage("quilting-cmp-weights", term.cmp_weights);
+            self.dev.dispatch(
+                &mut encoder,
+                &self.cost_pipeline,
+                &[
+                    &params_buf,
+                    &img.values,
+                    &img.valid,
+                    &offsets_buf,
+                    &values_buf,
+                    &weights_buf,
+                    &scratch.costs,
+                ],
+                (wx, wy, 1),
             );
-            let values_buf = self.dev.storage_init(
-                "quilting-cmp-values",
-                term.cmp_values,
-                wgpu::BufferUsages::empty(),
-            );
-            let weights_buf = self.dev.storage_init(
-                "quilting-cmp-weights",
-                term.cmp_weights,
-                wgpu::BufferUsages::empty(),
-            );
-
-            let bg = self
-                .dev
-                .device()
-                .create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("quilting-cost-bg"),
-                    layout: &self.cost_pipeline.get_bind_group_layout(0),
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: params_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: img.values.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: img.valid.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: offsets_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 4,
-                            resource: values_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 5,
-                            resource: weights_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 6,
-                            resource: scratch.costs.as_entire_binding(),
-                        },
-                    ],
-                });
-
-            {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("quilting-cost-pass"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(&self.cost_pipeline);
-                pass.set_bind_group(0, &bg, &[]);
-                pass.dispatch_workgroups(wx, wy, 1);
-            }
             first_term = false;
         }
 
@@ -879,40 +807,17 @@ impl GpuQuiltingContext {
                 _p1: 0,
             };
             let mul_params_buf = self.dev.uniform("fft-mul-acc-params", &mul_params);
-            let mul_bg = self
-                .dev
-                .device()
-                .create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("fft-mul-acc-bg"),
-                    layout: &fft.mul_acc_pipeline.get_bind_group_layout(0),
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: mul_params_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: fft.spectra[slot].as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: kern_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: fft_scratch.acc.as_entire_binding(),
-                        },
-                    ],
-                });
-            {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("fft-mul-acc-pass"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(&fft.mul_acc_pipeline);
-                pass.set_bind_group(0, &mul_bg, &[]);
-                pass.dispatch_workgroups(mul_wx, mul_wy, 1);
-            }
+            self.dev.dispatch(
+                &mut encoder,
+                &fft.mul_acc_pipeline,
+                &[
+                    &mul_params_buf,
+                    &fft.spectra[slot],
+                    kern_buf,
+                    &fft_scratch.acc,
+                ],
+                (mul_wx, mul_wy, 1),
+            );
         }
 
         encoder.copy_buffer_to_buffer(&fft_scratch.acc, 0, &fft_scratch.ping, 0, spec_bytes);
@@ -945,37 +850,13 @@ impl GpuQuiltingContext {
             _p1: 0,
         };
         let ext_params_buf = self.dev.uniform("fft-extract-params", &ext_params);
-        let ext_bg = self
-            .dev
-            .device()
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("fft-extract-bg"),
-                layout: &fft.extract_pipeline.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: ext_params_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: ifft_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: scratch.costs.as_entire_binding(),
-                    },
-                ],
-            });
         let (ext_wx, ext_wy) = fold_workgroups(self.n_positions.div_ceil(64));
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("fft-extract-pass"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&fft.extract_pipeline);
-            pass.set_bind_group(0, &ext_bg, &[]);
-            pass.dispatch_workgroups(ext_wx, ext_wy, 1);
-        }
+        self.dev.dispatch_indexed(
+            &mut encoder,
+            &fft.extract_pipeline,
+            &[(0, &ext_params_buf), (1, ifft_buf), (4, &scratch.costs)],
+            (ext_wx, ext_wy, 1),
+        );
         self.dev.queue().submit(Some(encoder.finish()));
 
         self.dev.read_buffer(&scratch.costs, self.n_positions)

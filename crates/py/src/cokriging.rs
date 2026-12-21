@@ -42,33 +42,12 @@ pub struct Cokriging {
     unit: Option<String>,
 }
 
-#[pymethods]
+crate::tabular_pymethods! {
 impl Cokriging {
-    /// Writes arrays as Parquet columns and parameters as JSON in the file
-    /// metadata; `from_parquet` reads it back.
-    fn to_parquet(&self, path: std::path::PathBuf) -> PyResult<()> {
-        crate::persist::to_parquet(<Self as pyo3::PyClass>::NAME, self, &path)
-    }
 
-    /// Reads `to_parquet` output; raises InvalidInput on another class's file
-    /// or a newer format.
-    #[staticmethod]
-    fn from_parquet(path: std::path::PathBuf) -> PyResult<Self> {
-        crate::persist::from_parquet(<Self as pyo3::PyClass>::NAME, &path)
-    }
 
-    fn _state(&self) -> PyResult<(String, Option<crate::persist::Columns>)> {
-        crate::persist::state(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    fn _meta(&self) -> PyResult<String> {
-        crate::persist::meta(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    #[staticmethod]
-    fn _from_state(meta: &str, columns: Option<crate::persist::Columns>) -> PyResult<Self> {
-        crate::persist::from_state(<Self as pyo3::PyClass>::NAME, meta, columns)
-    }
 
     #[new]
     #[pyo3(signature = (coregionalization, search, *, means=None))]
@@ -271,6 +250,7 @@ impl Cokriging {
         crate::units::tag_estimates(out, self.unit.as_deref())
     }
 }
+}
 
 fn targets_of(obj: &Bound<PyAny>) -> PyResult<Vec<Point>> {
     targets(obj)
@@ -321,33 +301,12 @@ impl Disjunctive {
     }
 }
 
-#[pymethods]
+crate::tabular_pymethods! {
 impl Disjunctive {
-    /// Writes arrays as Parquet columns and parameters as JSON in the file
-    /// metadata; `from_parquet` reads it back.
-    fn to_parquet(&self, path: std::path::PathBuf) -> PyResult<()> {
-        crate::persist::to_parquet(<Self as pyo3::PyClass>::NAME, self, &path)
-    }
 
-    /// Reads `to_parquet` output; raises InvalidInput on another class's file
-    /// or a newer format.
-    #[staticmethod]
-    fn from_parquet(path: std::path::PathBuf) -> PyResult<Self> {
-        crate::persist::from_parquet(<Self as pyo3::PyClass>::NAME, &path)
-    }
 
-    fn _state(&self) -> PyResult<(String, Option<crate::persist::Columns>)> {
-        crate::persist::state(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    fn _meta(&self) -> PyResult<String> {
-        crate::persist::meta(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    #[staticmethod]
-    fn _from_state(meta: &str, columns: Option<crate::persist::Columns>) -> PyResult<Self> {
-        crate::persist::from_state(<Self as pyo3::PyClass>::NAME, meta, columns)
-    }
 
     /// `anamorphosis` is fitted on the raw values; `variogram` is that of the
     /// Gaussian scores.
@@ -428,6 +387,7 @@ impl Disjunctive {
             .collect();
         crate::units::tag(array1(py, t).into_any(), Some("ratio"))
     }
+}
 }
 
 impl Tabular for Cokriging {

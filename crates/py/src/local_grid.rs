@@ -69,7 +69,7 @@ impl LocalGrid {
     }
 }
 
-#[pymethods]
+crate::json_pymethods! {
 impl LocalGrid {
     #[new]
     #[pyo3(signature = (*, scale=1.0, rotation=0.0, shift=(0.0, 0.0), z_shift=0.0, crs=None))]
@@ -204,12 +204,6 @@ impl LocalGrid {
         self.0.crs.clone()
     }
 
-    fn to_json(&self) -> PyResult<String> {
-        crate::persist::to_json(self)
-    }
 
-    #[staticmethod]
-    fn from_json(text: &str) -> PyResult<Self> {
-        crate::persist::from_json(text)
-    }
+}
 }

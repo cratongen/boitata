@@ -103,7 +103,7 @@ fn pairs(obj: &Bound<PyAny>, what: &str) -> PyResult<Vec<[f64; 2]>> {
         .collect()
 }
 
-#[pymethods]
+crate::tabular_pymethods! {
 impl LocalAnisotropy {
     #[new]
     #[pyo3(signature = (coords, angles, ratios, *, scales=None))]
@@ -219,31 +219,10 @@ impl LocalAnisotropy {
         Ok(Self(self.0.at(&self::targets(targets)?)))
     }
 
-    /// Writes locations, angles and ratios as Parquet columns; `from_parquet`
-    /// reads them back.
-    fn to_parquet(&self, path: std::path::PathBuf) -> PyResult<()> {
-        persist::to_parquet(<Self as pyo3::PyClass>::NAME, self, &path)
-    }
 
-    /// Reads `to_parquet` output; raises InvalidInput on another class's file
-    /// or a newer format.
-    #[staticmethod]
-    fn from_parquet(path: std::path::PathBuf) -> PyResult<Self> {
-        persist::from_parquet(<Self as pyo3::PyClass>::NAME, &path)
-    }
 
-    fn _state(&self) -> PyResult<(String, Option<Columns>)> {
-        persist::state(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    fn _meta(&self) -> PyResult<String> {
-        persist::meta(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    #[staticmethod]
-    fn _from_state(meta: &str, columns: Option<Columns>) -> PyResult<Self> {
-        persist::from_state(<Self as pyo3::PyClass>::NAME, meta, columns)
-    }
 
     #[getter]
     fn coords<'py>(&self, py: Python<'py>) -> Bound<'py, PyAny> {
@@ -270,6 +249,7 @@ impl LocalAnisotropy {
     fn __len__(&self) -> usize {
         self.0.len()
     }
+}
 }
 
 /// Locally varying variogram parameters from moving-window fits.

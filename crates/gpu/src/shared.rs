@@ -6,12 +6,11 @@
 
 use std::sync::Arc;
 
-use boitata_core::rng::{philox_key, realization_seed};
 use bytemuck::{Pod, Zeroable};
 
 use crate::accumulators::{
     ContinuousAccOutput, DomainTable, GpuCatProportions, GpuCategoricalAccumulator,
-    GpuContinuousAccumulator, GpuNormalScoreLut,
+    GpuContinuousAccumulator, GpuNormalScoreLut, batch_keeps, fold_workgroups,
 };
 use crate::device::GpuDevice;
 use crate::error::{GpuError, Result};
@@ -22,28 +21,28 @@ const SGS_WAVE_WGSL: &str = include_str!("shaders/sgs_wave.wgsl");
 const SGS_BACKTRANSFORM_WGSL: &str = include_str!("shaders/sgs_backtransform.wgsl");
 const SIS_WAVE_WGSL: &str = include_str!("shaders/sis_wave.wgsl");
 
-const SIS_INIT_DATUM_WGSL: &str = r#"
-struct SisInitParams {
+const INIT_DATUM_WGSL: &str = r#"
+struct InitDatumParams {
     n_datums: u32,
-    words_per_node: u32,
+    stride: u32,
     _p0: u32,
     _p1: u32,
 };
 
-@group(0) @binding(0) var<uniform> params: SisInitParams;
+@group(0) @binding(0) var<uniform> params: InitDatumParams;
 @group(0) @binding(1) var<storage, read> datum_nodes: array<u32>;
 @group(0) @binding(2) var<storage, read> datum_words: array<u32>;
-@group(0) @binding(3) var<storage, read_write> cats: array<u32>;
+@group(0) @binding(3) var<storage, read_write> dst: array<u32>;
 
 @compute @workgroup_size(64, 1, 1)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let word = gid.x;
+    let col = gid.x;
     let d_idx = gid.y + gid.z * 65535u;
-    if word >= params.words_per_node || d_idx >= params.n_datums {
+    if col >= params.stride || d_idx >= params.n_datums {
         return;
     }
     let node = datum_nodes[d_idx];
-    cats[node * params.words_per_node + word] = datum_words[d_idx];
+    dst[node * params.stride + col] = datum_words[d_idx];
 }
 "#;
 
@@ -192,53 +191,48 @@ struct SisWaveParams {
     words_per_node: u32,
     n_categories: u32,
     n_groups: u32,
-    _p0: u32,
-    _p1: u32,
-    _p2: u32,
+    _pad: [u32; 3],
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct SisInitParams {
+struct InitDatumParams {
     n_datums: u32,
-    words_per_node: u32,
-    _p0: u32,
-    _p1: u32,
+    stride: u32,
+    _pad: [u32; 2],
 }
 
-struct SgsWaveBufs {
-    wave_len: usize,
-    nodes: wgpu::Buffer,
-    offsets: wgpu::Buffer,
-    nbrs: wgpu::Buffer,
-    weights: wgpu::Buffer,
-    constants: wgpu::Buffer,
-    variances: wgpu::Buffer,
+pub(crate) fn init_datum_pipeline(dev: &GpuDevice) -> wgpu::ComputePipeline {
+    dev.cached_pipeline("shared-init-datum", || INIT_DATUM_WGSL.to_owned(), "main")
 }
 
-struct SisWaveBufs {
-    wave_len: usize,
-    nodes: wgpu::Buffer,
-    offsets: wgpu::Buffer,
-    nbrs: wgpu::Buffer,
-    constants: wgpu::Buffer,
-    priors: wgpu::Buffer,
-    group_valid: wgpu::Buffer,
-    weights: wgpu::Buffer,
+pub(crate) fn encode_init_datums(
+    dev: &GpuDevice,
+    encoder: &mut wgpu::CommandEncoder,
+    pipe: &wgpu::ComputePipeline,
+    datums: &(usize, wgpu::Buffer, wgpu::Buffer),
+    stride: usize,
+    dst: &wgpu::Buffer,
+) {
+    let (n_datums, d_nodes, d_words) = datums;
+    let params = dev.uniform(
+        "init-datum-params",
+        &InitDatumParams {
+            n_datums: *n_datums as u32,
+            stride: stride as u32,
+            _pad: [0; 2],
+        },
+    );
+    let (wg_y, wg_z) = fold_workgroups(*n_datums);
+    dev.dispatch(
+        encoder,
+        pipe,
+        &[&params, d_nodes, d_words, dst],
+        (stride.div_ceil(64) as u32, wg_y, wg_z),
+    );
 }
 
-fn dispatch_yz(len: usize) -> (u32, u32) {
-    if len <= MAX_WORKGROUPS_PER_DIM {
-        (len as u32, 1)
-    } else {
-        (
-            MAX_WORKGROUPS_PER_DIM as u32,
-            len.div_ceil(MAX_WORKGROUPS_PER_DIM) as u32,
-        )
-    }
-}
-
-fn sgs_wave_bytes(w: &GpuSgsWave) -> u64 {
+pub(crate) fn sgs_wave_bytes(w: &GpuSgsWave) -> u64 {
     ((w.nodes.len()
         + w.offsets.len()
         + w.nbrs.len()
@@ -248,20 +242,32 @@ fn sgs_wave_bytes(w: &GpuSgsWave) -> u64 {
         * 4) as u64
 }
 
-fn sis_wave_bytes(w: &GpuSisWave) -> u64 {
-    ((w.nodes.len()
-        + w.offsets.len()
-        + w.nbrs.len()
-        + w.constants.len()
-        + w.priors.len()
-        + w.group_valid.len()
-        + w.weights.len())
-        * 4) as u64
+pub(crate) fn validate_sgs_waves(waves: &[GpuSgsWave], label: &str) -> Result<()> {
+    for w in waves {
+        let wlen = w.nodes.len();
+        if wlen == 0 {
+            continue;
+        }
+        if w.offsets.len() != wlen + 1
+            || w.constants.len() != wlen
+            || w.variances.len() != wlen
+            || w.nbrs.len() != w.weights.len()
+        {
+            return Err(GpuError::InvalidInput(format!(
+                "{label} wave array lengths are inconsistent"
+            )));
+        }
+        if (w.offsets[wlen] as usize) > w.nbrs.len() {
+            return Err(GpuError::InvalidInput(format!(
+                "{label} wave CSR offset exceeds neighbor array length"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn validate_sgs_input(input: &GpuSgsSharedInput<'_>) -> Result<()> {
-    let n_nodes = input.n_nodes;
-    let n_reals = input.n_realizations;
+    let (n_nodes, n_reals) = (input.n_nodes, input.n_realizations);
     if n_nodes == 0 || n_reals == 0 {
         return Err(GpuError::InvalidInput(
             "GPU shared-path SGS requires at least 1 node and 1 realization".into(),
@@ -272,17 +278,12 @@ fn validate_sgs_input(input: &GpuSgsSharedInput<'_>) -> Result<()> {
             "GPU shared-path SGS requires at least one normal-score table".into(),
         ));
     }
-    if let Some(doms) = input.target_domains {
-        if doms.len() != n_nodes {
-            return Err(GpuError::InvalidInput(
-                "target_domains length must match n_nodes".into(),
-            ));
-        }
-        if doms.iter().any(|&d| (d as usize) >= input.tables.len()) {
-            return Err(GpuError::InvalidInput(
-                "target_domains index out of range for tables".into(),
-            ));
-        }
+    if let Some(doms) = input.target_domains
+        && (doms.len() != n_nodes || doms.iter().any(|&d| (d as usize) >= input.tables.len()))
+    {
+        return Err(GpuError::InvalidInput(
+            "target_domains length or index out of range".into(),
+        ));
     }
     if input.on_datum.iter().any(|&(m, _)| (m as usize) >= n_nodes) {
         return Err(GpuError::InvalidInput(
@@ -301,34 +302,16 @@ fn validate_sgs_input(input: &GpuSgsSharedInput<'_>) -> Result<()> {
             "keep_indices contains out-of-range realization index".into(),
         ));
     }
-    for w in input.waves {
-        let wlen = w.nodes.len();
-        if wlen == 0 {
-            continue;
-        }
-        if w.offsets.len() != wlen + 1
-            || w.constants.len() != wlen
-            || w.variances.len() != wlen
-            || w.nbrs.len() != w.weights.len()
-        {
-            return Err(GpuError::InvalidInput(
-                "SGS wave array lengths are inconsistent".into(),
-            ));
-        }
-        if (w.offsets[wlen] as usize) > w.nbrs.len() {
-            return Err(GpuError::InvalidInput(
-                "SGS wave CSR offset exceeds neighbor array length".into(),
-            ));
-        }
-    }
-    Ok(())
+    validate_sgs_waves(input.waves, "SGS")
 }
 
 fn validate_sis_input(input: &GpuSisSharedInput<'_>) -> Result<()> {
-    let n_nodes = input.n_nodes;
-    let n_reals = input.n_realizations;
-    let k = input.n_categories;
-    let ng = input.n_groups;
+    let (n_nodes, n_reals, k, ng) = (
+        input.n_nodes,
+        input.n_realizations,
+        input.n_categories,
+        input.n_groups,
+    );
     if n_nodes == 0 || n_reals == 0 {
         return Err(GpuError::InvalidInput(
             "GPU shared-path SIS requires at least 1 node and 1 realization".into(),
@@ -339,12 +322,10 @@ fn validate_sis_input(input: &GpuSisSharedInput<'_>) -> Result<()> {
             "GPU shared-path SIS supports 1..={MAX_GPU_SIS_CATEGORIES} categories, got {k}"
         )));
     }
-    if ng == 0 {
-        return Err(GpuError::InvalidInput(
-            "GPU shared-path SIS requires at least 1 variogram group".into(),
-        ));
-    }
-    if input.cat_to_group.len() != k || input.cat_to_group.iter().any(|&g| (g as usize) >= ng) {
+    if ng == 0
+        || input.cat_to_group.len() != k
+        || input.cat_to_group.iter().any(|&g| (g as usize) >= ng)
+    {
         return Err(GpuError::InvalidInput(
             "cat_to_group must map each category to a valid group index".into(),
         ));
@@ -374,14 +355,10 @@ fn validate_sis_input(input: &GpuSisSharedInput<'_>) -> Result<()> {
             || w.priors.len() != wlen * k
             || w.group_valid.len() != wlen * ng
             || w.weights.len() != nnz * ng
+            || (w.offsets[wlen] as usize) > nnz
         {
             return Err(GpuError::InvalidInput(
-                "SIS wave array lengths are inconsistent".into(),
-            ));
-        }
-        if (w.offsets[wlen] as usize) > nnz {
-            return Err(GpuError::InvalidInput(
-                "SIS wave CSR offset exceeds neighbor array length".into(),
+                "SIS wave array lengths or offsets are inconsistent".into(),
             ));
         }
     }
@@ -394,9 +371,7 @@ pub fn run_sgs_shared_gpu(
     input: &GpuSgsSharedInput<'_>,
 ) -> Result<GpuSgsSharedOutput> {
     validate_sgs_input(input)?;
-
-    let n_nodes = input.n_nodes;
-    let n_reals = input.n_realizations;
+    let (n_nodes, n_reals) = (input.n_nodes, input.n_realizations);
 
     let wave_pipe = dev.cached_pipeline(
         "sgs-wave",
@@ -412,15 +387,10 @@ pub fn run_sgs_shared_gpu(
     let ns_lut = GpuNormalScoreLut::new(&dev, input.tables)?;
     let mut acc = GpuContinuousAccumulator::new(Arc::clone(&dev), n_nodes, n_reals, input.cutoffs)?;
 
-    let empty_u32 = [0u32; 1];
-    let empty_f32 = [0.0f32; 1];
-
-    let target_doms_buf = dev.storage_init(
+    let target_doms_buf = dev.storage(
         "sgs-target-doms",
-        input.target_domains.unwrap_or(&empty_u32),
-        wgpu::BufferUsages::empty(),
+        input.target_domains.unwrap_or(&[0u32; 1]),
     );
-
     let has_on_datum = !input.on_datum.is_empty();
     let (on_datum_flag_buf, on_datum_grade_buf, on_datum_bytes) = if has_on_datum {
         let mut flags = vec![0u32; n_nodes];
@@ -430,18 +400,14 @@ pub fn run_sgs_shared_gpu(
             grades[m as usize] = g;
         }
         (
-            dev.storage_init("sgs-on-datum-flag", &flags, wgpu::BufferUsages::empty()),
-            dev.storage_init("sgs-on-datum-grade", &grades, wgpu::BufferUsages::empty()),
+            dev.storage("sgs-on-datum-flag", &flags),
+            dev.storage("sgs-on-datum-grade", &grades),
             (n_nodes * 8) as u64,
         )
     } else {
         (
-            dev.storage_init("sgs-on-datum-flag", &empty_u32, wgpu::BufferUsages::empty()),
-            dev.storage_init(
-                "sgs-on-datum-grade",
-                &empty_f32,
-                wgpu::BufferUsages::empty(),
-            ),
+            dev.storage("sgs-on-datum-flag", &[0u32; 1]),
+            dev.storage("sgs-on-datum-grade", &[0.0f32; 1]),
             8u64,
         )
     };
@@ -449,58 +415,35 @@ pub fn run_sgs_shared_gpu(
     let (collocated_buf, collocated_bytes, collocated_rows, collocated_corr, collocated_sill) =
         match input.collocated {
             Some(c) => (
-                dev.storage_init("sgs-collocated", c.scores, wgpu::BufferUsages::empty()),
+                dev.storage("sgs-collocated", c.scores),
                 (c.scores.len() * 4) as u64,
                 c.rows as u32,
                 c.correlation,
                 c.sill,
             ),
             None => (
-                dev.storage_init("sgs-collocated", &empty_f32, wgpu::BufferUsages::empty()),
+                dev.storage("sgs-collocated", &[0.0f32; 1]),
                 4u64,
-                1u32,
-                0.0f32,
-                1.0f32,
+                1,
+                0.0,
+                1.0,
             ),
         };
 
-    let wave_bufs: Vec<SgsWaveBufs> = input
+    let wave_bufs: Vec<_> = input
         .waves
         .iter()
-        .enumerate()
-        .filter(|(_, w)| !w.nodes.is_empty())
-        .map(|(idx, w)| SgsWaveBufs {
-            wave_len: w.nodes.len(),
-            nodes: dev.storage_init(
-                &format!("sgs-w{idx}-nodes"),
-                &w.nodes,
-                wgpu::BufferUsages::empty(),
-            ),
-            offsets: dev.storage_init(
-                &format!("sgs-w{idx}-offsets"),
-                &w.offsets,
-                wgpu::BufferUsages::empty(),
-            ),
-            nbrs: dev.storage_init(
-                &format!("sgs-w{idx}-nbrs"),
-                &w.nbrs,
-                wgpu::BufferUsages::empty(),
-            ),
-            weights: dev.storage_init(
-                &format!("sgs-w{idx}-weights"),
-                &w.weights,
-                wgpu::BufferUsages::empty(),
-            ),
-            constants: dev.storage_init(
-                &format!("sgs-w{idx}-constants"),
-                &w.constants,
-                wgpu::BufferUsages::empty(),
-            ),
-            variances: dev.storage_init(
-                &format!("sgs-w{idx}-variances"),
-                &w.variances,
-                wgpu::BufferUsages::empty(),
-            ),
+        .filter(|w| !w.nodes.is_empty())
+        .map(|w| {
+            (
+                w.nodes.len(),
+                dev.storage("sgs-w-nodes", &w.nodes),
+                dev.storage("sgs-w-offsets", &w.offsets),
+                dev.storage("sgs-w-nbrs", &w.nbrs),
+                dev.storage("sgs-w-weights", &w.weights),
+                dev.storage("sgs-w-constants", &w.constants),
+                dev.storage("sgs-w-variances", &w.variances),
+            )
         })
         .collect();
 
@@ -510,11 +453,13 @@ pub fn run_sgs_shared_gpu(
         ns_lut.bytes() + acc.bytes() + dom_bytes + on_datum_bytes + collocated_bytes + wave_bytes;
 
     let per_real_scores = (n_nodes * 4) as u64;
-    let per_real_total = per_real_scores + 8;
-
-    let budget = dev.budget(input.memory_budget);
-    let mut batch_cap =
-        budget.batch_size(static_bytes, per_real_total, per_real_scores, n_reals, 64)?;
+    let mut batch_cap = dev.budget(input.memory_budget).batch_size(
+        static_bytes,
+        per_real_scores + 8,
+        per_real_scores,
+        n_reals,
+        64,
+    )?;
     if input.max_batch > 0 {
         batch_cap = batch_cap.min(input.max_batch).max(1);
     }
@@ -525,188 +470,91 @@ pub fn run_sgs_shared_gpu(
         batch_cap * n_nodes,
         wgpu::BufferUsages::COPY_SRC,
     );
-
     let mut kept_slots: Vec<Option<Vec<f64>>> = vec![None; input.keep_indices.len()];
-    let has_collocated = u32::from(input.collocated.is_some());
-    let has_domains = u32::from(input.target_domains.is_some());
-    let has_on_datum_u32 = u32::from(has_on_datum);
-
     let mut start = 0;
+
     while start < n_reals {
         let batch = (n_reals - start).min(batch_cap);
-        let keys: Vec<[u32; 2]> = (start..start + batch)
-            .map(|k| philox_key(realization_seed(input.seed, k as u64)))
-            .collect();
-        let keys_buf = dev.storage_init("sgs-keys", &keys, wgpu::BufferUsages::empty());
-
-        let mut encoder = dev
-            .device()
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("sgs-batch-encoder"),
-            });
-
+        let keys_buf = dev.keys_buf(input.seed, start, batch, None);
+        let mut encoder = dev.encoder("sgs-batch-encoder");
         let wg_x = batch.div_ceil(64) as u32;
-        for w in &wave_bufs {
-            let params = SgsWaveParams {
-                wave_len: w.wave_len as u32,
-                batch: batch as u32,
-                real_start: start as u32,
-                has_collocated,
-                collocated_rows,
-                n_nodes: n_nodes as u32,
-                corr: collocated_corr,
-                sill: collocated_sill,
-            };
-            let params_buf = dev.uniform("sgs-wave-params", &params);
-            let bg = dev.device().create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("sgs-wave-bg"),
-                layout: &wave_pipe.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: params_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: w.nodes.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: w.offsets.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: w.nbrs.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: w.weights.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: w.constants.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: w.variances.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 7,
-                        resource: keys_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 8,
-                        resource: collocated_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 9,
-                        resource: scores_buf.as_entire_binding(),
-                    },
+
+        for (wlen, nodes, offsets, nbrs, weights, constants, variances) in &wave_bufs {
+            let params = dev.uniform(
+                "sgs-wave-params",
+                &SgsWaveParams {
+                    wave_len: *wlen as u32,
+                    batch: batch as u32,
+                    real_start: start as u32,
+                    has_collocated: u32::from(input.collocated.is_some()),
+                    collocated_rows,
+                    n_nodes: n_nodes as u32,
+                    corr: collocated_corr,
+                    sill: collocated_sill,
+                },
+            );
+            let (wg_y, wg_z) = fold_workgroups(*wlen);
+            dev.dispatch(
+                &mut encoder,
+                &wave_pipe,
+                &[
+                    &params,
+                    nodes,
+                    offsets,
+                    nbrs,
+                    weights,
+                    constants,
+                    variances,
+                    &keys_buf,
+                    &collocated_buf,
+                    &scores_buf,
                 ],
-            });
-            // Separate compute passes guarantee storage-buffer write visibility between waves.
-            let (wg_y, wg_z) = dispatch_yz(w.wave_len);
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("sgs-wave-pass"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&wave_pipe);
-            pass.set_bind_group(0, &bg, &[]);
-            pass.dispatch_workgroups(wg_x, wg_y, wg_z);
+                (wg_x, wg_y, wg_z),
+            );
         }
 
         let total = u32::try_from(n_nodes * batch)
             .map_err(|_| GpuError::InvalidInput("batch * n_nodes overflows u32".into()))?;
-        let back_params = SgsBackParams {
-            total,
-            batch: batch as u32,
-            has_domains,
-            has_on_datum: has_on_datum_u32,
-        };
-        let back_params_buf = dev.uniform("sgs-back-params", &back_params);
-        let back_bg = dev.device().create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("sgs-back-bg"),
-            layout: &back_pipe.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: back_params_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: target_doms_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: ns_lut.domains.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: ns_lut.scores.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: ns_lut.values.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: on_datum_flag_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: on_datum_grade_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: scores_buf.as_entire_binding(),
-                },
+        let back_params = dev.uniform(
+            "sgs-back-params",
+            &SgsBackParams {
+                total,
+                batch: batch as u32,
+                has_domains: u32::from(input.target_domains.is_some()),
+                has_on_datum: u32::from(has_on_datum),
+            },
+        );
+        let (bwg_x, bwg_y) = fold_workgroups((n_nodes * batch).div_ceil(64));
+        dev.dispatch(
+            &mut encoder,
+            &back_pipe,
+            &[
+                &back_params,
+                &target_doms_buf,
+                &ns_lut.domains,
+                &ns_lut.scores,
+                &ns_lut.values,
+                &on_datum_flag_buf,
+                &on_datum_grade_buf,
+                &scores_buf,
             ],
-        });
-        {
-            let n_wg = (n_nodes * batch).div_ceil(64);
-            let (bwg_x, bwg_y) = dispatch_yz(n_wg);
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("sgs-back-pass"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&back_pipe);
-            pass.set_bind_group(0, &back_bg, &[]);
-            pass.dispatch_workgroups(bwg_x, bwg_y, 1);
-        }
+            (bwg_x, bwg_y, 1),
+        );
 
         acc.encode_batch(&mut encoder, &scores_buf, batch, true)?;
-
-        let batch_keeps: Vec<(usize, usize)> = input
-            .keep_indices
-            .iter()
-            .enumerate()
-            .filter_map(|(out_idx, &k)| {
-                (k >= start && k < start + batch).then_some((out_idx, k - start))
-            })
-            .collect();
-
+        let keeps = batch_keeps(input.keep_indices, start, batch);
         dev.queue().submit(Some(encoder.finish()));
-
-        if !batch_keeps.is_empty() {
-            let host: Vec<f32> = dev.read_buffer(&scores_buf, n_nodes * batch)?;
-            for (out_idx, local_b) in batch_keeps {
-                let mut real = Vec::with_capacity(n_nodes);
-                for node in 0..n_nodes {
-                    real.push(f64::from(host[node * batch + local_b]));
-                }
-                kept_slots[out_idx] = Some(real);
-            }
-        }
-
+        dev.read_kept_node_major_f32(&scores_buf, n_nodes, batch, &keeps, &mut kept_slots)?;
         start += batch;
     }
 
-    let summary = acc.finish()?;
-    let kept = kept_slots
-        .into_iter()
-        .map(|slot| slot.unwrap_or_default())
-        .collect();
-    Ok(GpuSgsSharedOutput { summary, kept })
+    Ok(GpuSgsSharedOutput {
+        summary: acc.finish()?,
+        kept: kept_slots
+            .into_iter()
+            .map(Option::unwrap_or_default)
+            .collect(),
+    })
 }
 
 /// Runs Shared-Path SIS on GPU and returns category counts and kept realizations.
@@ -715,98 +563,74 @@ pub fn run_sis_shared_gpu(
     input: &GpuSisSharedInput<'_>,
 ) -> Result<GpuSisSharedOutput> {
     validate_sis_input(input)?;
-
-    let n_nodes = input.n_nodes;
-    let n_reals = input.n_realizations;
-    let n_categories = input.n_categories;
-    let n_groups = input.n_groups;
+    let (n_nodes, n_reals, n_categories, n_groups) = (
+        input.n_nodes,
+        input.n_realizations,
+        input.n_categories,
+        input.n_groups,
+    );
 
     let wave_pipe = dev.cached_pipeline(
         "sis-wave",
         || format!("{PHILOX_WGSL}\n{SIS_WAVE_WGSL}"),
         "main",
     );
-    let init_pipe = (!input.on_datum.is_empty())
-        .then(|| dev.cached_pipeline("sis-init-datum", || SIS_INIT_DATUM_WGSL.to_owned(), "main"));
+    let init_pipe = (!input.on_datum.is_empty()).then(|| init_datum_pipeline(&dev));
 
     let mut acc = GpuCategoricalAccumulator::new(Arc::clone(&dev), n_nodes, n_categories)?;
     let mut props_acc = GpuCatProportions::new(Arc::clone(&dev), n_nodes, n_reals, n_categories)?;
-    let cat_to_group_buf = dev.storage_init(
-        "sis-cat-to-group",
-        input.cat_to_group,
-        wgpu::BufferUsages::empty(),
-    );
+    let cat_to_group_buf = dev.storage("sis-cat-to-group", input.cat_to_group);
 
-    let datum_bufs = if !input.on_datum.is_empty() {
+    let datum_bufs = (!input.on_datum.is_empty()).then(|| {
         let nodes: Vec<u32> = input.on_datum.iter().map(|&(m, _)| m).collect();
         let words: Vec<u32> = input
             .on_datum
             .iter()
             .map(|&(_, c)| u32::from(c) * 0x0101_0101u32)
             .collect();
-        Some((
+        (
             nodes.len(),
-            dev.storage_init("sis-datum-nodes", &nodes, wgpu::BufferUsages::empty()),
-            dev.storage_init("sis-datum-words", &words, wgpu::BufferUsages::empty()),
-        ))
-    } else {
-        None
-    };
+            dev.storage("sis-datum-nodes", &nodes),
+            dev.storage("sis-datum-words", &words),
+        )
+    });
 
-    let wave_bufs: Vec<SisWaveBufs> = input
+    let wave_bufs: Vec<_> = input
         .waves
         .iter()
-        .enumerate()
-        .filter(|(_, w)| !w.nodes.is_empty())
-        .map(|(idx, w)| SisWaveBufs {
-            wave_len: w.nodes.len(),
-            nodes: dev.storage_init(
-                &format!("sis-w{idx}-nodes"),
-                &w.nodes,
-                wgpu::BufferUsages::empty(),
-            ),
-            offsets: dev.storage_init(
-                &format!("sis-w{idx}-offsets"),
-                &w.offsets,
-                wgpu::BufferUsages::empty(),
-            ),
-            nbrs: dev.storage_init(
-                &format!("sis-w{idx}-nbrs"),
-                &w.nbrs,
-                wgpu::BufferUsages::empty(),
-            ),
-            constants: dev.storage_init(
-                &format!("sis-w{idx}-constants"),
-                &w.constants,
-                wgpu::BufferUsages::empty(),
-            ),
-            priors: dev.storage_init(
-                &format!("sis-w{idx}-priors"),
-                &w.priors,
-                wgpu::BufferUsages::empty(),
-            ),
-            group_valid: dev.storage_init(
-                &format!("sis-w{idx}-valid"),
-                &w.group_valid,
-                wgpu::BufferUsages::empty(),
-            ),
-            weights: dev.storage_init(
-                &format!("sis-w{idx}-weights"),
-                &w.weights,
-                wgpu::BufferUsages::empty(),
-            ),
+        .filter(|w| !w.nodes.is_empty())
+        .map(|w| {
+            (
+                w.nodes.len(),
+                dev.storage("sis-w-nodes", &w.nodes),
+                dev.storage("sis-w-offsets", &w.offsets),
+                dev.storage("sis-w-nbrs", &w.nbrs),
+                dev.storage("sis-w-constants", &w.constants),
+                dev.storage("sis-w-priors", &w.priors),
+                dev.storage("sis-w-valid", &w.group_valid),
+                dev.storage("sis-w-weights", &w.weights),
+            )
         })
         .collect();
 
-    let acc_bytes = (n_nodes * n_categories * 4) as u64;
-    let datum_bytes = (input.on_datum.len() * 8) as u64;
-    let wave_bytes: u64 = input.waves.iter().map(sis_wave_bytes).sum();
-    // Reserve up to 3 padding bytes per node for non-multiple-of-4 batch tails.
+    let wave_bytes: u64 = input
+        .waves
+        .iter()
+        .map(|w| {
+            ((w.nodes.len()
+                + w.offsets.len()
+                + w.nbrs.len()
+                + w.constants.len()
+                + w.priors.len()
+                + w.group_valid.len()
+                + w.weights.len())
+                * 4) as u64
+        })
+        .sum();
     let static_bytes =
-        acc_bytes + (n_categories * 4) as u64 + datum_bytes + wave_bytes + (n_nodes * 3) as u64;
-
-    let per_real_cats = n_nodes as u64;
-    let per_real_total = per_real_cats + 8;
+        (n_nodes * n_categories * 4 + n_categories * 4 + input.on_datum.len() * 8 + n_nodes * 3)
+            as u64
+            + wave_bytes;
 
     let budget = dev.budget(input.memory_budget);
     let max_words_by_binding = budget.binding_limit() / ((n_nodes * 4) as u64).max(1);
@@ -821,9 +645,9 @@ pub fn run_sis_shared_gpu(
         .saturating_mul(4)
         .min(usize::MAX as u64) as usize;
 
-    let mut batch_cap =
-        budget.batch_size(static_bytes, per_real_total, per_real_cats, n_reals, 4)?;
-    batch_cap = batch_cap.min(max_reals_by_binding);
+    let mut batch_cap = budget
+        .batch_size(static_bytes, n_nodes as u64 + 8, n_nodes as u64, n_reals, 4)?
+        .min(max_reals_by_binding);
     if input.max_batch > 0 {
         batch_cap = batch_cap.min(input.max_batch).max(1);
     }
@@ -832,184 +656,73 @@ pub fn run_sis_shared_gpu(
         batch_cap = (batch_cap / 4) * 4;
     }
 
-    let max_words_per_node = batch_cap.div_ceil(4);
     let cats_buf = dev.storage_empty::<u32>(
         "sis-cats",
-        n_nodes * max_words_per_node,
+        n_nodes * batch_cap.div_ceil(4),
         wgpu::BufferUsages::COPY_SRC,
     );
-
     let mut kept_slots: Vec<Option<Vec<usize>>> = vec![None; input.keep_indices.len()];
-
     let mut start = 0;
+
     while start < n_reals {
         let batch = (n_reals - start).min(batch_cap);
         let words_per_node = batch.div_ceil(4);
-        let keys: Vec<[u32; 2]> = (start..start + batch)
-            .map(|k| philox_key(realization_seed(input.seed, k as u64)))
-            .collect();
-        let keys_buf = dev.storage_init("sis-keys", &keys, wgpu::BufferUsages::empty());
-
-        let mut encoder = dev
-            .device()
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("sis-batch-encoder"),
-            });
-
+        let keys_buf = dev.keys_buf(input.seed, start, batch, None);
+        let mut encoder = dev.encoder("sis-batch-encoder");
         let wg_x = words_per_node.div_ceil(64) as u32;
 
-        if let (Some(pipe), Some((n_datums, d_nodes, d_words))) = (&init_pipe, &datum_bufs) {
-            let init_params = SisInitParams {
-                n_datums: *n_datums as u32,
-                words_per_node: words_per_node as u32,
-                _p0: 0,
-                _p1: 0,
-            };
-            let init_params_buf = dev.uniform("sis-init-params", &init_params);
-            let init_bg = dev.device().create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("sis-init-bg"),
-                layout: &pipe.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: init_params_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: d_nodes.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: d_words.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: cats_buf.as_entire_binding(),
-                    },
-                ],
-            });
-            let (wg_y, wg_z) = dispatch_yz(*n_datums);
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("sis-init-datum-pass"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(pipe);
-            pass.set_bind_group(0, &init_bg, &[]);
-            pass.dispatch_workgroups(wg_x, wg_y, wg_z);
+        if let (Some(pipe), Some(datums)) = (&init_pipe, &datum_bufs) {
+            encode_init_datums(&dev, &mut encoder, pipe, datums, words_per_node, &cats_buf);
         }
 
-        for w in &wave_bufs {
-            let params = SisWaveParams {
-                wave_len: w.wave_len as u32,
-                batch: batch as u32,
-                words_per_node: words_per_node as u32,
-                n_categories: n_categories as u32,
-                n_groups: n_groups as u32,
-                _p0: 0,
-                _p1: 0,
-                _p2: 0,
-            };
-            let params_buf = dev.uniform("sis-wave-params", &params);
-            let bg = dev.device().create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("sis-wave-bg"),
-                layout: &wave_pipe.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: params_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: w.nodes.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: w.offsets.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: w.nbrs.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: w.constants.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: w.priors.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: w.group_valid.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 7,
-                        resource: w.weights.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 8,
-                        resource: cat_to_group_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 9,
-                        resource: keys_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 10,
-                        resource: cats_buf.as_entire_binding(),
-                    },
+        for (wlen, nodes, offsets, nbrs, constants, priors, group_valid, weights) in &wave_bufs {
+            let params = dev.uniform(
+                "sis-wave-params",
+                &SisWaveParams {
+                    wave_len: *wlen as u32,
+                    batch: batch as u32,
+                    words_per_node: words_per_node as u32,
+                    n_categories: n_categories as u32,
+                    n_groups: n_groups as u32,
+                    _pad: [0; 3],
+                },
+            );
+            let (wg_y, wg_z) = fold_workgroups(*wlen);
+            dev.dispatch(
+                &mut encoder,
+                &wave_pipe,
+                &[
+                    &params,
+                    nodes,
+                    offsets,
+                    nbrs,
+                    constants,
+                    priors,
+                    group_valid,
+                    weights,
+                    &cat_to_group_buf,
+                    &keys_buf,
+                    &cats_buf,
                 ],
-            });
-            let (wg_y, wg_z) = dispatch_yz(w.wave_len);
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("sis-wave-pass"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&wave_pipe);
-            pass.set_bind_group(0, &bg, &[]);
-            pass.dispatch_workgroups(wg_x, wg_y, wg_z);
+                (wg_x, wg_y, wg_z),
+            );
         }
 
         acc.encode_batch(&mut encoder, &cats_buf, batch, words_per_node);
         props_acc.encode_batch(&mut encoder, &cats_buf, batch, words_per_node);
 
-        let batch_keeps: Vec<(usize, usize)> = input
-            .keep_indices
-            .iter()
-            .enumerate()
-            .filter_map(|(out_idx, &k)| {
-                (k >= start && k < start + batch).then_some((out_idx, k - start))
-            })
-            .collect();
-
+        let keeps = batch_keeps(input.keep_indices, start, batch);
         dev.queue().submit(Some(encoder.finish()));
-
-        if !batch_keeps.is_empty() {
-            let host: Vec<u32> = dev.read_buffer(&cats_buf, n_nodes * words_per_node)?;
-            for (out_idx, local_b) in batch_keeps {
-                let word_idx = local_b >> 2;
-                let shift = (local_b & 3) * 8;
-                let mut real = Vec::with_capacity(n_nodes);
-                for node in 0..n_nodes {
-                    let c = ((host[node * words_per_node + word_idx] >> shift) & 0xFF) as usize;
-                    real.push(c);
-                }
-                kept_slots[out_idx] = Some(real);
-            }
-        }
-
+        dev.read_kept_packed_cats(&cats_buf, n_nodes, words_per_node, &keeps, &mut kept_slots)?;
         start += batch;
     }
 
-    let counts = acc.finish()?;
-    let proportions = props_acc.finish()?;
-    let kept = kept_slots
-        .into_iter()
-        .map(|slot| slot.unwrap_or_default())
-        .collect();
     Ok(GpuSisSharedOutput {
-        counts,
-        proportions,
-        kept,
+        counts: acc.finish()?,
+        proportions: props_acc.finish()?,
+        kept: kept_slots
+            .into_iter()
+            .map(Option::unwrap_or_default)
+            .collect(),
     })
 }

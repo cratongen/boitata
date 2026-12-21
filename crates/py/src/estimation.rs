@@ -5,14 +5,13 @@ use estimation::{
     estimate_many_ext, k_fold_at, krige, krige_bayesian_polynomial, krige_factorial,
     krige_universal, leave_one_out_at,
 };
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use arrow_array::{ArrayRef, Float64Array, RecordBatch};
 
+use pyo3::IntoPyObjectExt;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString, PyTuple};
-use pyo3::{IntoPyObjectExt, PyClass};
 use serde::{Deserialize, Serialize};
 use variogram::Variogram as CoreVariogram;
 
@@ -54,16 +53,9 @@ impl PyHighGrade {
     }
 }
 
-#[pymethods]
+crate::json_pymethods! {
 impl PyHighGrade {
-    fn to_json(&self) -> PyResult<String> {
-        crate::persist::to_json(self)
-    }
 
-    #[staticmethod]
-    fn from_json(text: &str) -> PyResult<Self> {
-        crate::persist::from_json(text)
-    }
 
     #[new]
     #[pyo3(signature = (threshold, radius, *, rotation=None, mode="drop"))]
@@ -167,6 +159,7 @@ impl PyHighGrade {
                     == b.anisotropy.as_ref().map(|x| &x.angles)
         })
     }
+}
 }
 
 /// Neighborhood: `radius` is in meters along the major axis of the
@@ -397,19 +390,9 @@ fn soft(obj: &Bound<PyAny>) -> PyResult<Soft<Label>> {
     Ok(Soft::Pairs(pairs))
 }
 
-#[pymethods]
+crate::json_pymethods! {
 impl Search {
-    /// JSON of the parameters and, once fitted, the fitted state.
-    fn to_json(&self) -> PyResult<String> {
-        crate::persist::to_json(self)
-    }
 
-    /// Reads `to_json` output; raises InvalidInput on another class's JSON
-    /// or a newer format.
-    #[staticmethod]
-    fn from_json(text: &str) -> PyResult<Self> {
-        crate::persist::from_json(text)
-    }
 
     #[new]
     #[pyo3(signature = (radius=None, *, max_samples=16, min_samples=1, octant=false, sectors=None, max_per_sector=None, max_per_hole=None, rotation=None, ratios=None, ranges=None, min_sectors=None, max_empty_sectors=None, min_holes=None, high_grade=None, soft=None, target_slope=None, target_efficiency=None, length_unit=None))]
@@ -691,6 +674,7 @@ impl Search {
         let a = &self.core.anisotropy.as_ref()?.angles;
         Some((a.semi, a.minor))
     }
+}
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -1362,7 +1346,7 @@ pub fn codes(
     }
 }
 
-#[pymethods]
+crate::tabular_pymethods! {
 impl Estimator {
     #[new]
     #[pyo3(signature = (method, search, variogram=None, **options))]
@@ -1858,29 +1842,11 @@ impl Estimator {
         outputs(py, &split(passes), true)
     }
 
-    /// Writes the estimator as class `name`: samples as columns, parameters
-    /// as JSON in the file metadata.
-    fn to_parquet(&self, path: PathBuf, name: &str) -> PyResult<()> {
-        persist::to_parquet(name, self, &path)
-    }
 
-    #[staticmethod]
-    fn from_parquet(path: PathBuf, name: &str) -> PyResult<Self> {
-        persist::from_parquet(name, &path)
-    }
 
-    fn _state(&self) -> PyResult<(String, Option<Columns>)> {
-        persist::state("_Estimator", self)
-    }
 
-    fn _meta(&self) -> PyResult<String> {
-        persist::meta("_Estimator", self)
-    }
 
-    #[staticmethod]
-    fn _from_state(meta: &str, columns: Option<Columns>) -> PyResult<Self> {
-        persist::from_state("_Estimator", meta, columns)
-    }
+}
 }
 
 /// Global dual kriging with a polynomial drift of `degree` (0, 1 or 2; no search).
@@ -1896,7 +1862,7 @@ pub struct Dual {
     samples: Option<Vec<Sample>>,
 }
 
-#[pymethods]
+crate::tabular_pymethods! {
 impl Dual {
     #[new]
     #[pyo3(signature = (variogram, *, degree=0))]
@@ -1941,31 +1907,11 @@ impl Dual {
         crate::units::tag(array1(py, values).into_any(), self.unit.as_deref())
     }
 
-    /// Writes samples as Parquet columns and parameters as JSON in the file
-    /// metadata; `from_parquet` reads it back.
-    fn to_parquet(&self, path: PathBuf) -> PyResult<()> {
-        persist::to_parquet(<Self as PyClass>::NAME, self, &path)
-    }
 
-    /// Reads `to_parquet` output; raises InvalidInput on another class's file
-    /// or a newer format.
-    #[staticmethod]
-    fn from_parquet(path: PathBuf) -> PyResult<Self> {
-        persist::from_parquet(<Self as PyClass>::NAME, &path)
-    }
 
-    fn _state(&self) -> PyResult<(String, Option<Columns>)> {
-        persist::state(<Self as PyClass>::NAME, self)
-    }
 
-    fn _meta(&self) -> PyResult<String> {
-        persist::meta(<Self as PyClass>::NAME, self)
-    }
 
-    #[staticmethod]
-    fn _from_state(meta: &str, columns: Option<Columns>) -> PyResult<Self> {
-        persist::from_state(<Self as PyClass>::NAME, meta, columns)
-    }
+}
 }
 
 /// Distances and value statistics of the `k` nearest samples around targets;

@@ -198,7 +198,7 @@ impl NormalScore {
     }
 }
 
-#[pymethods]
+crate::json_pymethods! {
 impl NormalScore {
     /// Parameters and whether it is fitted, as JSON, for display.
     fn _meta(&self) -> String {
@@ -214,17 +214,7 @@ impl NormalScore {
         .to_string()
     }
 
-    /// JSON of the parameters and, once fitted, the fitted state.
-    fn to_json(&self) -> PyResult<String> {
-        crate::persist::to_json(self)
-    }
 
-    /// Reads `to_json` output; raises InvalidInput on another class's JSON
-    /// or a newer format.
-    #[staticmethod]
-    fn from_json(text: &str) -> PyResult<Self> {
-        crate::persist::from_json(text)
-    }
 
     #[new]
     #[pyo3(signature = (*, tails=None, reference=None))]
@@ -350,6 +340,7 @@ impl NormalScore {
         ))
     }
 }
+}
 
 /// Gaussian anamorphosis expanded in Hermite polynomials.
 #[derive(Serialize, Deserialize)]
@@ -382,7 +373,7 @@ impl Anamorphosis {
     }
 }
 
-#[pymethods]
+crate::json_pymethods! {
 impl Anamorphosis {
     /// Parameters and whether it is fitted, as JSON, for display.
     fn _meta(&self) -> String {
@@ -393,17 +384,7 @@ impl Anamorphosis {
         .to_string()
     }
 
-    /// JSON of the parameters and, once fitted, the fitted state.
-    fn to_json(&self) -> PyResult<String> {
-        crate::persist::to_json(self)
-    }
 
-    /// Reads `to_json` output; raises InvalidInput on another class's JSON
-    /// or a newer format.
-    #[staticmethod]
-    fn from_json(text: &str) -> PyResult<Self> {
-        crate::persist::from_json(text)
-    }
 
     #[new]
     #[pyo3(signature = (*, degree=30))]
@@ -509,6 +490,7 @@ impl Anamorphosis {
         )
     }
 }
+}
 
 /// Box-Cox power transform; `lambda_=None` picks the least-skewed lambda.
 #[derive(Serialize, Deserialize)]
@@ -521,7 +503,7 @@ pub struct BoxCox {
     unit: Option<String>,
 }
 
-#[pymethods]
+crate::json_pymethods! {
 impl BoxCox {
     /// Parameters and whether it is fitted, as JSON, for display.
     fn _meta(&self) -> String {
@@ -532,17 +514,7 @@ impl BoxCox {
         .to_string()
     }
 
-    /// JSON of the parameters and, once fitted, the fitted state.
-    fn to_json(&self) -> PyResult<String> {
-        crate::persist::to_json(self)
-    }
 
-    /// Reads `to_json` output; raises InvalidInput on another class's JSON
-    /// or a newer format.
-    #[staticmethod]
-    fn from_json(text: &str) -> PyResult<Self> {
-        crate::persist::from_json(text)
-    }
 
     #[new]
     #[pyo3(signature = (*, lambda_=None))]
@@ -615,6 +587,7 @@ impl BoxCox {
         crate::units::tag(values, self.unit.as_deref())
     }
 }
+}
 
 /// Projection-pursuit multivariate transform to independent Gaussians.
 #[derive(Serialize, Deserialize)]
@@ -633,7 +606,7 @@ impl Ppmt {
     }
 }
 
-#[pymethods]
+crate::json_pymethods! {
 impl Ppmt {
     /// Parameters and whether it is fitted, as JSON, for display.
     fn _meta(&self) -> String {
@@ -647,17 +620,7 @@ impl Ppmt {
         .to_string()
     }
 
-    /// JSON of the parameters and, once fitted, the fitted state.
-    fn to_json(&self) -> PyResult<String> {
-        crate::persist::to_json(self)
-    }
 
-    /// Reads `to_json` output; raises InvalidInput on another class's JSON
-    /// or a newer format.
-    #[staticmethod]
-    fn from_json(text: &str) -> PyResult<Self> {
-        crate::persist::from_json(text)
-    }
 
     /// `marginal` normal-scores each variable before the projections.
     #[new]
@@ -734,6 +697,7 @@ impl Ppmt {
         )
     }
 }
+}
 
 /// Imputes missing variables from the variables present in the same sample
 /// and, with `spatial`, from nearby samples.
@@ -808,7 +772,7 @@ impl GaussianImputer {
     }
 }
 
-#[pymethods]
+crate::json_pymethods! {
 impl GaussianImputer {
     /// Parameters and whether it is fitted, as JSON, for display.
     fn _meta(&self) -> String {
@@ -822,17 +786,7 @@ impl GaussianImputer {
         .to_string()
     }
 
-    /// JSON of the parameters and, once fitted, the fitted state.
-    fn to_json(&self) -> PyResult<String> {
-        crate::persist::to_json(self)
-    }
 
-    /// Reads `to_json` output; raises InvalidInput on another class's JSON
-    /// or a newer format.
-    #[staticmethod]
-    fn from_json(text: &str) -> PyResult<Self> {
-        crate::persist::from_json(text)
-    }
 
     #[new]
     #[pyo3(signature = (*, components=Some(1), seed=0, spatial=None, neighbors=16))]
@@ -947,6 +901,7 @@ impl GaussianImputer {
         Ok(array2(py, &rows).into_any())
     }
 }
+}
 
 /// Rows of a 1-D (one variable) or 2-D array-like.
 fn variables(data: &Bound<PyAny>) -> PyResult<Vec<Vec<f64>>> {
@@ -1002,7 +957,7 @@ impl KernelDensity {
     }
 }
 
-#[pymethods]
+crate::json_pymethods! {
 impl KernelDensity {
     /// Parameters and whether it is fitted, as JSON, for display.
     fn _meta(&self) -> String {
@@ -1021,17 +976,7 @@ impl KernelDensity {
         .to_string()
     }
 
-    /// JSON of the parameters and, once fitted, the fitted state.
-    fn to_json(&self) -> PyResult<String> {
-        crate::persist::to_json(self)
-    }
 
-    /// Reads `to_json` output; raises InvalidInput on another class's JSON
-    /// or a newer format.
-    #[staticmethod]
-    fn from_json(text: &str) -> PyResult<Self> {
-        crate::persist::from_json(text)
-    }
 
     #[new]
     #[pyo3(signature = (*, bandwidth=None, lower=None, upper=None, log=false))]
@@ -1135,6 +1080,7 @@ impl KernelDensity {
         Ok(self.fitted()?.bandwidth())
     }
 }
+}
 
 /// Mixture of Gaussians fitted by expectation-maximization.
 ///
@@ -1177,7 +1123,7 @@ impl GaussianMixture {
     }
 }
 
-#[pymethods]
+crate::json_pymethods! {
 impl GaussianMixture {
     /// Parameters and whether it is fitted, as JSON, for display.
     fn _meta(&self) -> String {
@@ -1190,17 +1136,7 @@ impl GaussianMixture {
         .to_string()
     }
 
-    /// JSON of the parameters and, once fitted, the fitted state.
-    fn to_json(&self) -> PyResult<String> {
-        crate::persist::to_json(self)
-    }
 
-    /// Reads `to_json` output; raises InvalidInput on another class's JSON
-    /// or a newer format.
-    #[staticmethod]
-    fn from_json(text: &str) -> PyResult<Self> {
-        crate::persist::from_json(text)
-    }
 
     #[new]
     #[pyo3(signature = (*, components=None, max_components=6, seed=0))]
@@ -1327,6 +1263,7 @@ impl GaussianMixture {
         Ok(d.into_any())
     }
 }
+}
 
 /// Finite `(n, dim)` rows.
 fn table(data: &Bound<PyAny>, dim: usize) -> PyResult<Vec<Vec<f64>>> {
@@ -1361,7 +1298,7 @@ impl Pca {
     }
 }
 
-#[pymethods]
+crate::json_pymethods! {
 impl Pca {
     /// Parameters and whether it is fitted, as JSON, for display.
     fn _meta(&self) -> String {
@@ -1372,17 +1309,7 @@ impl Pca {
         .to_string()
     }
 
-    /// JSON of the parameters and, once fitted, the fitted state.
-    fn to_json(&self) -> PyResult<String> {
-        crate::persist::to_json(self)
-    }
 
-    /// Reads `to_json` output; raises InvalidInput on another class's JSON
-    /// or a newer format.
-    #[staticmethod]
-    fn from_json(text: &str) -> PyResult<Self> {
-        crate::persist::from_json(text)
-    }
 
     #[new]
     #[pyo3(signature = (*, standardize=false))]
@@ -1455,6 +1382,7 @@ impl Pca {
         Ok(map(py, pca.eigenvalues().to_vec(), |l| l / total))
     }
 }
+}
 
 /// Min/max autocorrelation factors: uncorrelated at lag 0 and at `lag`, from
 /// most to least continuous. Pairs within `lag ± tolerance` (default `lag / 2`).
@@ -1475,7 +1403,7 @@ impl Maf {
     }
 }
 
-#[pymethods]
+crate::json_pymethods! {
 impl Maf {
     /// Parameters and whether it is fitted, as JSON, for display.
     fn _meta(&self) -> String {
@@ -1487,17 +1415,7 @@ impl Maf {
         .to_string()
     }
 
-    /// JSON of the parameters and, once fitted, the fitted state.
-    fn to_json(&self) -> PyResult<String> {
-        crate::persist::to_json(self)
-    }
 
-    /// Reads `to_json` output; raises InvalidInput on another class's JSON
-    /// or a newer format.
-    #[staticmethod]
-    fn from_json(text: &str) -> PyResult<Self> {
-        crate::persist::from_json(text)
-    }
 
     #[new]
     #[pyo3(signature = (lag, *, tolerance=None))]
@@ -1556,6 +1474,7 @@ impl Maf {
         Ok(array1(py, maf.gammas().to_vec()).into_any())
     }
 }
+}
 
 /// Stepwise conditional transform: each variable normal-scored within the
 /// `classes` equal-probability classes of the variables before it.
@@ -1577,7 +1496,7 @@ impl StepwiseConditional {
     }
 }
 
-#[pymethods]
+crate::json_pymethods! {
 impl StepwiseConditional {
     /// Parameters and whether it is fitted, as JSON, for display.
     fn _meta(&self) -> String {
@@ -1588,17 +1507,7 @@ impl StepwiseConditional {
         .to_string()
     }
 
-    /// JSON of the parameters and, once fitted, the fitted state.
-    fn to_json(&self) -> PyResult<String> {
-        crate::persist::to_json(self)
-    }
 
-    /// Reads `to_json` output; raises InvalidInput on another class's JSON
-    /// or a newer format.
-    #[staticmethod]
-    fn from_json(text: &str) -> PyResult<Self> {
-        crate::persist::from_json(text)
-    }
 
     #[new]
     #[pyo3(signature = (*, classes=10))]
@@ -1656,6 +1565,7 @@ impl StepwiseConditional {
         crate::units::tag(values, self.unit.as_deref())
     }
 }
+}
 
 /// Uniform conditioning of panel estimates to recoveries of the selective
 /// blocks (SMUs) inside them.
@@ -1679,19 +1589,9 @@ impl StepwiseConditional {
 #[pyclass(module = "boitata", name = "UniformConditioning", frozen)]
 pub struct UniformConditioning(CoreUc);
 
-#[pymethods]
+crate::json_pymethods! {
 impl UniformConditioning {
-    /// JSON of the parameters and, once fitted, the fitted state.
-    fn to_json(&self) -> PyResult<String> {
-        crate::persist::to_json(self)
-    }
 
-    /// Reads `to_json` output; raises InvalidInput on another class's JSON
-    /// or a newer format.
-    #[staticmethod]
-    fn from_json(text: &str) -> PyResult<Self> {
-        crate::persist::from_json(text)
-    }
 
     #[new]
     #[pyo3(signature = (anamorphosis, r_smu, *, r_panel=None))]
@@ -1920,6 +1820,7 @@ impl UniformConditioning {
         ))
     }
 }
+}
 
 /// A float column of `model`, null as None.
 pub(crate) fn nullable(model: &PyBlockModel, name: &str) -> PyResult<Vec<Option<f64>>> {
@@ -1991,19 +1892,9 @@ fn trend_output<'py>(
     Table(batch).into_bound_py_any(py)
 }
 
-#[pymethods]
+crate::json_pymethods! {
 impl Trend {
-    /// JSON of the parameters and, once fitted, the fitted state.
-    fn to_json(&self) -> PyResult<String> {
-        crate::persist::to_json(self)
-    }
 
-    /// Reads `to_json` output; raises InvalidInput on another class's JSON
-    /// or a newer format.
-    #[staticmethod]
-    fn from_json(text: &str) -> PyResult<Self> {
-        crate::persist::from_json(text)
-    }
 
     /// Polynomial degree; None for a kernel trend.
     #[getter]
@@ -2069,6 +1960,7 @@ impl Trend {
             }
         }
     }
+}
 }
 
 /// Locations of `coords` and finite `values`, or the column of `coords` they name.
@@ -2222,19 +2114,9 @@ pub struct Declustering {
     means: Vec<f64>,
 }
 
-#[pymethods]
+crate::json_pymethods! {
 impl Declustering {
-    /// JSON of the parameters and, once fitted, the fitted state.
-    fn to_json(&self) -> PyResult<String> {
-        crate::persist::to_json(self)
-    }
 
-    /// Reads `to_json` output; raises InvalidInput on another class's JSON
-    /// or a newer format.
-    #[staticmethod]
-    fn from_json(text: &str) -> PyResult<Self> {
-        crate::persist::from_json(text)
-    }
 
     #[getter]
     fn weights<'py>(&self, py: Python<'py>) -> Bound<'py, PyAny> {
@@ -2251,6 +2133,7 @@ impl Declustering {
     fn means<'py>(&self, py: Python<'py>) -> Bound<'py, PyAny> {
         array1(py, self.means.clone()).into_any()
     }
+}
 }
 
 pub fn declustering(w: Weights, sizes: Vec<f64>, means: Vec<f64>) -> Declustering {

@@ -1408,7 +1408,7 @@ impl Capping {
     }
 }
 
-#[pymethods]
+crate::json_pymethods! {
 impl Capping {
     /// Parameters and whether it is fitted, as JSON, for display.
     fn _meta(&self) -> String {
@@ -1422,17 +1422,7 @@ impl Capping {
         .to_string()
     }
 
-    /// JSON of the parameters and, once fitted, the fitted state.
-    fn to_json(&self) -> PyResult<String> {
-        crate::persist::to_json(self)
-    }
 
-    /// Reads `to_json` output; raises InvalidInput on another class's JSON
-    /// or a newer format.
-    #[staticmethod]
-    fn from_json(text: &str) -> PyResult<Self> {
-        crate::persist::from_json(text)
-    }
 
     #[new]
     #[pyo3(signature = (*, cap=None, quantile=None, metal_removed=None, cv=None))]
@@ -1573,6 +1563,7 @@ impl Capping {
         let removed = &self.fitted()?.removed;
         self.by_domain(py, removed.iter().map(|r| r.unwrap_or(f64::NAN)))
     }
+}
 }
 
 /// Head and tail values of pairs `lag ± tolerance` apart, and their correlation.

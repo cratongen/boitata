@@ -784,19 +784,9 @@ impl MeshReport {
 #[pyclass(module = "boitata", name = "PolygonSelector", frozen)]
 pub struct PolygonSelector(CoreSelector);
 
-#[pymethods]
+crate::json_pymethods! {
 impl PolygonSelector {
-    /// JSON of the rings and the elevation window.
-    fn to_json(&self) -> PyResult<String> {
-        crate::persist::to_json(self)
-    }
 
-    /// Reads `to_json` output; raises InvalidInput on another class's JSON
-    /// or a newer format.
-    #[staticmethod]
-    fn from_json(text: &str) -> PyResult<Self> {
-        crate::persist::from_json(text)
-    }
 
     #[new]
     #[pyo3(signature = (rings, *, closed=false, z_min=None, z_max=None))]
@@ -828,6 +818,7 @@ impl PolygonSelector {
             .collect();
         Ok(bools(py, inside))
     }
+}
 }
 
 /// Coordinates in the frame of a layer between two surfaces.
@@ -865,19 +856,9 @@ fn triples<'py>(py: Python<'py>, rows: Vec<[f64; 3]>) -> Bound<'py, PyAny> {
         .into_any()
 }
 
-#[pymethods]
+crate::json_pymethods! {
 impl Unfold {
-    /// JSON of the surfaces and options.
-    fn to_json(&self) -> PyResult<String> {
-        crate::persist::to_json(self)
-    }
 
-    /// Reads `to_json` output; raises InvalidInput on another class's JSON
-    /// or a newer format.
-    #[staticmethod]
-    fn from_json(text: &str) -> PyResult<Self> {
-        crate::persist::from_json(text)
-    }
 
     #[new]
     #[pyo3(signature = (footwall, hangingwall, *, mode="proportional", reference=None, extrapolate=false))]
@@ -975,6 +956,7 @@ impl Unfold {
         let points = coords_or_nan(coords)?;
         Ok(triples(py, py.detach(|| self.0.inverse(&points))))
     }
+}
 }
 
 /// Domain `label` from a `(Mesh or Polylines, rule, label)` tuple; a

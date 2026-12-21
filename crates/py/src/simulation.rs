@@ -186,33 +186,12 @@ impl From<ContinuousSummary> for SimulationSummary {
     }
 }
 
-#[pymethods]
+crate::tabular_pymethods! {
 impl SimulationSummary {
-    /// Writes arrays as Parquet columns and parameters as JSON in the file
-    /// metadata; `from_parquet` reads it back.
-    fn to_parquet(&self, path: std::path::PathBuf) -> PyResult<()> {
-        crate::persist::to_parquet(<Self as pyo3::PyClass>::NAME, self, &path)
-    }
 
-    /// Reads `to_parquet` output; raises InvalidInput on another class's file
-    /// or a newer format.
-    #[staticmethod]
-    fn from_parquet(path: std::path::PathBuf) -> PyResult<Self> {
-        crate::persist::from_parquet(<Self as pyo3::PyClass>::NAME, &path)
-    }
 
-    fn _state(&self) -> PyResult<(String, Option<crate::persist::Columns>)> {
-        crate::persist::state(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    fn _meta(&self) -> PyResult<String> {
-        crate::persist::meta(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    #[staticmethod]
-    fn _from_state(meta: &str, columns: Option<crate::persist::Columns>) -> PyResult<Self> {
-        crate::persist::from_state(<Self as pyo3::PyClass>::NAME, meta, columns)
-    }
 
     #[getter]
     fn n(&self) -> usize {
@@ -517,38 +496,18 @@ impl SimulationSummary {
             .transpose()
     }
 }
+}
 
 /// Uncertainty at every target from `n` realizations of categories.
 #[pyclass(module = "boitata", name = "CategoricalSummary", frozen)]
 pub struct CategoricalSummary(CoreCategorical);
 
-#[pymethods]
+crate::tabular_pymethods! {
 impl CategoricalSummary {
-    /// Writes arrays as Parquet columns and parameters as JSON in the file
-    /// metadata; `from_parquet` reads it back.
-    fn to_parquet(&self, path: std::path::PathBuf) -> PyResult<()> {
-        crate::persist::to_parquet(<Self as pyo3::PyClass>::NAME, self, &path)
-    }
 
-    /// Reads `to_parquet` output; raises InvalidInput on another class's file
-    /// or a newer format.
-    #[staticmethod]
-    fn from_parquet(path: std::path::PathBuf) -> PyResult<Self> {
-        crate::persist::from_parquet(<Self as pyo3::PyClass>::NAME, &path)
-    }
 
-    fn _state(&self) -> PyResult<(String, Option<crate::persist::Columns>)> {
-        crate::persist::state(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    fn _meta(&self) -> PyResult<String> {
-        crate::persist::meta(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    #[staticmethod]
-    fn _from_state(meta: &str, columns: Option<crate::persist::Columns>) -> PyResult<Self> {
-        crate::persist::from_state(<Self as pyo3::PyClass>::NAME, meta, columns)
-    }
 
     #[getter]
     fn n(&self) -> usize {
@@ -610,6 +569,7 @@ impl CategoricalSummary {
             )
         })
     }
+}
 }
 
 /// Averages realizations at `grid` to the rows of `blocks`, each node weighted
@@ -1227,33 +1187,12 @@ fn secondary_rows<'a>(
     Ok(Some((at_data, rows)))
 }
 
-#[pymethods]
+crate::tabular_pymethods! {
 impl Sgs {
-    /// Writes arrays as Parquet columns and parameters as JSON in the file
-    /// metadata; `from_parquet` reads it back.
-    fn to_parquet(&self, path: std::path::PathBuf) -> PyResult<()> {
-        crate::persist::to_parquet(<Self as pyo3::PyClass>::NAME, self, &path)
-    }
 
-    /// Reads `to_parquet` output; raises InvalidInput on another class's file
-    /// or a newer format.
-    #[staticmethod]
-    fn from_parquet(path: std::path::PathBuf) -> PyResult<Self> {
-        crate::persist::from_parquet(<Self as pyo3::PyClass>::NAME, &path)
-    }
 
-    fn _state(&self) -> PyResult<(String, Option<crate::persist::Columns>)> {
-        crate::persist::state(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    fn _meta(&self) -> PyResult<String> {
-        crate::persist::meta(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    #[staticmethod]
-    fn _from_state(meta: &str, columns: Option<crate::persist::Columns>) -> PyResult<Self> {
-        crate::persist::from_state(<Self as pyo3::PyClass>::NAME, meta, columns)
-    }
 
     #[new]
     #[pyo3(signature = (variogram, search, *, classes=10))]
@@ -1812,6 +1751,7 @@ impl Sgs {
         .map_err(err)
     }
 }
+}
 
 /// Direct sequential simulation: SGS in data units, with no normal-score
 /// transform of the kriged field.
@@ -1866,33 +1806,12 @@ pub struct Dss {
     coords_crs: Option<String>,
 }
 
-#[pymethods]
+crate::tabular_pymethods! {
 impl Dss {
-    /// Writes arrays as Parquet columns and parameters as JSON in the file
-    /// metadata; `from_parquet` reads it back.
-    fn to_parquet(&self, path: std::path::PathBuf) -> PyResult<()> {
-        crate::persist::to_parquet(<Self as pyo3::PyClass>::NAME, self, &path)
-    }
 
-    /// Reads `to_parquet` output; raises InvalidInput on another class's file
-    /// or a newer format.
-    #[staticmethod]
-    fn from_parquet(path: std::path::PathBuf) -> PyResult<Self> {
-        crate::persist::from_parquet(<Self as pyo3::PyClass>::NAME, &path)
-    }
 
-    fn _state(&self) -> PyResult<(String, Option<crate::persist::Columns>)> {
-        crate::persist::state(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    fn _meta(&self) -> PyResult<String> {
-        crate::persist::meta(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    #[staticmethod]
-    fn _from_state(meta: &str, columns: Option<crate::persist::Columns>) -> PyResult<Self> {
-        crate::persist::from_state(<Self as pyo3::PyClass>::NAME, meta, columns)
-    }
 
     #[new]
     fn new(variogram: Variogram, search: &Bound<PyAny>) -> PyResult<Self> {
@@ -2422,6 +2341,7 @@ impl Dss {
         ))
     }
 }
+}
 
 /// The domains of the data and of `nodes`, when fitted with them.
 fn zoned<'a>(d: &'a Data, nodes: &'a Option<Vec<u32>>) -> Option<simulation::Domains<'a>> {
@@ -2477,33 +2397,12 @@ pub struct TurningBands {
     coords_crs: Option<String>,
 }
 
-#[pymethods]
+crate::tabular_pymethods! {
 impl TurningBands {
-    /// Writes arrays as Parquet columns and parameters as JSON in the file
-    /// metadata; `from_parquet` reads it back.
-    fn to_parquet(&self, path: std::path::PathBuf) -> PyResult<()> {
-        crate::persist::to_parquet(<Self as pyo3::PyClass>::NAME, self, &path)
-    }
 
-    /// Reads `to_parquet` output; raises InvalidInput on another class's file
-    /// or a newer format.
-    #[staticmethod]
-    fn from_parquet(path: std::path::PathBuf) -> PyResult<Self> {
-        crate::persist::from_parquet(<Self as pyo3::PyClass>::NAME, &path)
-    }
 
-    fn _state(&self) -> PyResult<(String, Option<crate::persist::Columns>)> {
-        crate::persist::state(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    fn _meta(&self) -> PyResult<String> {
-        crate::persist::meta(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    #[staticmethod]
-    fn _from_state(meta: &str, columns: Option<crate::persist::Columns>) -> PyResult<Self> {
-        crate::persist::from_state(<Self as pyo3::PyClass>::NAME, meta, columns)
-    }
 
     /// The variogram given at construction.
     #[getter]
@@ -2941,6 +2840,7 @@ impl TurningBands {
         Ok(result)
     }
 }
+}
 
 impl TurningBands {
     /// The parameters with `search`, or the default search, and `memory`.
@@ -3006,33 +2906,12 @@ fn proportion_rows(obj: &Bound<PyAny>, n: usize, k: usize) -> PyResult<Vec<Vec<f
     Ok(rows)
 }
 
-#[pymethods]
+crate::tabular_pymethods! {
 impl Sis {
-    /// Writes arrays as Parquet columns and parameters as JSON in the file
-    /// metadata; `from_parquet` reads it back.
-    fn to_parquet(&self, path: std::path::PathBuf) -> PyResult<()> {
-        crate::persist::to_parquet(<Self as pyo3::PyClass>::NAME, self, &path)
-    }
 
-    /// Reads `to_parquet` output; raises InvalidInput on another class's file
-    /// or a newer format.
-    #[staticmethod]
-    fn from_parquet(path: std::path::PathBuf) -> PyResult<Self> {
-        crate::persist::from_parquet(<Self as pyo3::PyClass>::NAME, &path)
-    }
 
-    fn _state(&self) -> PyResult<(String, Option<crate::persist::Columns>)> {
-        crate::persist::state(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    fn _meta(&self) -> PyResult<String> {
-        crate::persist::meta(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    #[staticmethod]
-    fn _from_state(meta: &str, columns: Option<crate::persist::Columns>) -> PyResult<Self> {
-        crate::persist::from_state(<Self as pyo3::PyClass>::NAME, meta, columns)
-    }
 
     #[new]
     fn new(variograms: Vec<Variogram>, search: Search) -> PyResult<Self> {
@@ -3332,6 +3211,7 @@ impl Sis {
         .map_err(err)
     }
 }
+}
 
 /// The half-widths of a MAPS window given as an odd side in nodes, one for
 /// every axis or one per axis.
@@ -3431,33 +3311,12 @@ fn hierarchy(obj: &Bound<PyAny>) -> PyResult<Hierarchy> {
     })
 }
 
-#[pymethods]
+crate::tabular_pymethods! {
 impl Plurigaussian {
-    /// Writes arrays as Parquet columns and parameters as JSON in the file
-    /// metadata; `from_parquet` reads it back.
-    fn to_parquet(&self, path: std::path::PathBuf) -> PyResult<()> {
-        crate::persist::to_parquet(<Self as pyo3::PyClass>::NAME, self, &path)
-    }
 
-    /// Reads `to_parquet` output; raises InvalidInput on another class's file
-    /// or a newer format.
-    #[staticmethod]
-    fn from_parquet(path: std::path::PathBuf) -> PyResult<Self> {
-        crate::persist::from_parquet(<Self as pyo3::PyClass>::NAME, &path)
-    }
 
-    fn _state(&self) -> PyResult<(String, Option<crate::persist::Columns>)> {
-        crate::persist::state(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    fn _meta(&self) -> PyResult<String> {
-        crate::persist::meta(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    #[staticmethod]
-    fn _from_state(meta: &str, columns: Option<crate::persist::Columns>) -> PyResult<Self> {
-        crate::persist::from_state(<Self as pyo3::PyClass>::NAME, meta, columns)
-    }
 
     #[new]
     #[pyo3(signature = (variograms, *, proportions=None, rule=None, regions=None))]
@@ -3786,6 +3645,7 @@ impl Plurigaussian {
         .map(CategoricalSummary)
         .map_err(err)
     }
+}
 }
 
 /// One Gaussian draw at `coords` honoring `bounds` (`(n, 2)` lower/upper).
@@ -5029,33 +4889,12 @@ pub struct MultivariateSimulation {
     classes: usize,
 }
 
-#[pymethods]
+crate::tabular_pymethods! {
 impl MultivariateSimulation {
-    /// Writes arrays as Parquet columns and parameters as JSON in the file
-    /// metadata; `from_parquet` reads it back.
-    fn to_parquet(&self, path: std::path::PathBuf) -> PyResult<()> {
-        crate::persist::to_parquet(<Self as pyo3::PyClass>::NAME, self, &path)
-    }
 
-    /// Reads `to_parquet` output; raises InvalidInput on another class's file
-    /// or a newer format.
-    #[staticmethod]
-    fn from_parquet(path: std::path::PathBuf) -> PyResult<Self> {
-        crate::persist::from_parquet(<Self as pyo3::PyClass>::NAME, &path)
-    }
 
-    fn _state(&self) -> PyResult<(String, Option<crate::persist::Columns>)> {
-        crate::persist::state(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    fn _meta(&self) -> PyResult<String> {
-        crate::persist::meta(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    #[staticmethod]
-    fn _from_state(meta: &str, columns: Option<crate::persist::Columns>) -> PyResult<Self> {
-        crate::persist::from_state(<Self as pyo3::PyClass>::NAME, meta, columns)
-    }
 
     #[new]
     #[pyo3(signature = (transform, simulators, *, classes=10))]
@@ -5599,6 +5438,7 @@ impl MultivariateSimulation {
         )
     }
 }
+}
 
 fn resolve_device(device: Option<&str>) -> PyResult<simulation::Device> {
     match device {
@@ -5896,33 +5736,12 @@ impl Tabular for Snesim {
     }
 }
 
-#[pymethods]
+crate::tabular_pymethods! {
 impl Snesim {
-    /// Writes arrays as Parquet columns and parameters as JSON in the file
-    /// metadata; `from_parquet` reads it back.
-    fn to_parquet(&self, path: std::path::PathBuf) -> PyResult<()> {
-        crate::persist::to_parquet(<Self as pyo3::PyClass>::NAME, self, &path)
-    }
 
-    /// Reads `to_parquet` output; raises InvalidInput on another class's file
-    /// or a newer format.
-    #[staticmethod]
-    fn from_parquet(path: std::path::PathBuf) -> PyResult<Self> {
-        crate::persist::from_parquet(<Self as pyo3::PyClass>::NAME, &path)
-    }
 
-    fn _state(&self) -> PyResult<(String, Option<crate::persist::Columns>)> {
-        crate::persist::state(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    fn _meta(&self) -> PyResult<String> {
-        crate::persist::meta(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    #[staticmethod]
-    fn _from_state(meta: &str, columns: Option<crate::persist::Columns>) -> PyResult<Self> {
-        crate::persist::from_state(<Self as pyo3::PyClass>::NAME, meta, columns)
-    }
 
     #[new]
     #[pyo3(signature = (ti, column=None, *, template_size=40, n_levels=3, min_replicates=10, target_proportions=None, servo=0.5, angle_step=10.0, categorical=None, cutoffs=None))]
@@ -6247,6 +6066,7 @@ impl Snesim {
         )
     }
 }
+}
 
 impl Snesim {
     /// `values` as hard data: codes of the training image, else any finite
@@ -6522,33 +6342,12 @@ impl Tabular for ImageQuilting {
     }
 }
 
-#[pymethods]
+crate::tabular_pymethods! {
 impl ImageQuilting {
-    /// Writes the training image as a Parquet column, and parameters and
-    /// hard data as JSON in the file metadata; `from_parquet` reads it back.
-    fn to_parquet(&self, path: std::path::PathBuf) -> PyResult<()> {
-        crate::persist::to_parquet(<Self as pyo3::PyClass>::NAME, self, &path)
-    }
 
-    /// Reads `to_parquet` output; raises InvalidInput on another class's file
-    /// or a newer format.
-    #[staticmethod]
-    fn from_parquet(path: std::path::PathBuf) -> PyResult<Self> {
-        crate::persist::from_parquet(<Self as pyo3::PyClass>::NAME, &path)
-    }
 
-    fn _state(&self) -> PyResult<(String, Option<crate::persist::Columns>)> {
-        crate::persist::state(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    fn _meta(&self) -> PyResult<String> {
-        crate::persist::meta(<Self as pyo3::PyClass>::NAME, self)
-    }
 
-    #[staticmethod]
-    fn _from_state(meta: &str, columns: Option<crate::persist::Columns>) -> PyResult<Self> {
-        crate::persist::from_state(<Self as pyo3::PyClass>::NAME, meta, columns)
-    }
 
     #[new]
     #[pyo3(signature = (ti, column, *, patch_size=None, overlap=None, n_best=10, data_weight=5.0, categorical=None, secondary=None, secondary_weight=1.0, soft_weight=1.0))]
@@ -6814,4 +6613,5 @@ impl ImageQuilting {
             self.data.is_some()
         )
     }
+}
 }

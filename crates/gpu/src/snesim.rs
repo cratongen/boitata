@@ -4,10 +4,11 @@
 
 use std::sync::Arc;
 
-use boitata_core::rng::{philox_key, realization_seed};
 use bytemuck::{Pod, Zeroable};
 
-use crate::accumulators::{GpuCatProportions, GpuCategoricalAccumulator, fold_workgroups};
+use crate::accumulators::{
+    GpuCatProportions, GpuCategoricalAccumulator, batch_keeps, fold_workgroups,
+};
 use crate::device::GpuDevice;
 use crate::error::{GpuError, Result};
 
@@ -429,17 +430,6 @@ struct UploadedWave {
     kind: UploadedWaveKind,
 }
 
-fn wave_dispatch_yz(wave_len: usize) -> (u32, u32) {
-    if wave_len <= MAX_WORKGROUPS_Y {
-        (wave_len as u32, 1)
-    } else {
-        (
-            MAX_WORKGROUPS_Y as u32,
-            wave_len.div_ceil(MAX_WORKGROUPS_Y) as u32,
-        )
-    }
-}
-
 fn validate_input(input: &GpuSnesimInput<'_>) -> Result<()> {
     if input.n_nodes == 0 || input.n_realizations == 0 {
         return Err(GpuError::InvalidInput(
@@ -649,10 +639,10 @@ fn upload_ti_set(dev: &GpuDevice, tis: &[GpuTiData], k: usize) -> Result<Uploade
     let bytes = (meta.len() * std::mem::size_of::<GpuTiMeta>()
         + (all_bits.len() + all_counts.len() + all_priors.len()) * 4) as u64;
     Ok(UploadedTiSet {
-        meta: dev.storage_init("snesim-ti-meta", &meta, wgpu::BufferUsages::empty()),
-        bits: dev.storage_init("snesim-ti-bits", &all_bits, wgpu::BufferUsages::empty()),
-        cat_counts: dev.storage_init("snesim-ti-counts", &all_counts, wgpu::BufferUsages::empty()),
-        priors: dev.storage_init("snesim-ti-priors", &all_priors, wgpu::BufferUsages::empty()),
+        meta: dev.storage("snesim-ti-meta", &meta),
+        bits: dev.storage("snesim-ti-bits", &all_bits),
+        cat_counts: dev.storage("snesim-ti-counts", &all_counts),
+        priors: dev.storage("snesim-ti-priors", &all_priors),
         bytes,
     })
 }
@@ -738,37 +728,16 @@ pub fn run_snesim_gpu(dev: Arc<GpuDevice>, input: &GpuSnesimInput<'_>) -> Result
     let mut uploaded_trees: Vec<Option<UploadedLevelTree>> =
         Vec::with_capacity(input.level_trees.len());
     let mut tree_bytes = 0u64;
-    for (lvl, opt) in input.level_trees.iter().enumerate() {
+    for opt in input.level_trees {
         if let Some(t) = opt {
-            let bytes = t.byte_len();
-            tree_bytes += bytes;
+            tree_bytes += t.byte_len();
             uploaded_trees.push(Some(UploadedLevelTree {
                 template_len: t.template_len,
-                meta: dev.storage_init(
-                    &format!("snesim-tree-meta-{lvl}"),
-                    &t.meta,
-                    wgpu::BufferUsages::empty(),
-                ),
-                counts: dev.storage_init(
-                    &format!("snesim-tree-counts-{lvl}"),
-                    &t.counts,
-                    wgpu::BufferUsages::empty(),
-                ),
-                children: dev.storage_init(
-                    &format!("snesim-tree-children-{lvl}"),
-                    &t.children,
-                    wgpu::BufferUsages::empty(),
-                ),
-                scales: dev.storage_init(
-                    &format!("snesim-tree-scales-{lvl}"),
-                    &t.scales,
-                    wgpu::BufferUsages::empty(),
-                ),
-                priors: dev.storage_init(
-                    &format!("snesim-tree-priors-{lvl}"),
-                    &t.priors,
-                    wgpu::BufferUsages::empty(),
-                ),
+                meta: dev.storage("snesim-tree-meta", &t.meta),
+                counts: dev.storage("snesim-tree-counts", &t.counts),
+                children: dev.storage("snesim-tree-children", &t.children),
+                scales: dev.storage("snesim-tree-scales", &t.scales),
+                priors: dev.storage("snesim-tree-priors", &t.priors),
             }));
         } else {
             uploaded_trees.push(None);
@@ -939,7 +908,7 @@ pub fn run_snesim_gpu(dev: Arc<GpuDevice>, input: &GpuSnesimInput<'_>) -> Result
     let node_init_buf =
         dev.storage_init("snesim-node-init", &node_init, wgpu::BufferUsages::empty());
 
-    let mut kept_out = vec![Vec::new(); input.keep_indices.len()];
+    let mut kept_slots: Vec<Option<Vec<u8>>> = vec![None; input.keep_indices.len()];
     let mut servo_init = if has_servo {
         vec![0u32; batch_cap * k]
     } else {
@@ -963,58 +932,30 @@ pub fn run_snesim_gpu(dev: Arc<GpuDevice>, input: &GpuSnesimInput<'_>) -> Result
             );
         }
 
-        let keys: Vec<[u32; 2]> = (start..start + batch)
-            .map(|r| philox_key(realization_seed(input.seed, r as u64)))
-            .collect();
-        let keys_buf = dev.storage_init("snesim-keys", &keys, wgpu::BufferUsages::empty());
+        let keys_buf = dev.keys_buf(input.seed, start, batch, None);
+        let mut encoder = dev.encoder("snesim-batch-encoder");
 
-        let mut encoder = dev
-            .device()
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("snesim-batch-encoder"),
-            });
-
-        // Initialize grid on-GPU (avoids multi-GB CPU allocation & PCIe upload per batch).
-        let init_params = SnesimInitParams {
-            n_nodes: n_nodes as u32,
-            words_per_node: words_per_node as u32,
-            _p0: 0,
-            _p1: 0,
-        };
-        let init_params_buf = dev.uniform("snesim-init-params", &init_params);
-        let init_bg = dev.device().create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("snesim-init-bg"),
-            layout: &init_pipe.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: init_params_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: node_init_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: grid_buf.as_entire_binding(),
-                },
-            ],
-        });
-        {
-            let (wx, wy) = fold_workgroups(active_words.div_ceil(64));
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("snesim-init-pass"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&init_pipe);
-            pass.set_bind_group(0, &init_bg, &[]);
-            pass.dispatch_workgroups(wx, wy, 1);
-        }
+        let init_params_buf = dev.uniform(
+            "snesim-init-params",
+            &SnesimInitParams {
+                n_nodes: n_nodes as u32,
+                words_per_node: words_per_node as u32,
+                _p0: 0,
+                _p1: 0,
+            },
+        );
+        let (iwx, iwy) = fold_workgroups(active_words.div_ceil(64));
+        dev.dispatch(
+            &mut encoder,
+            &init_pipe,
+            &[&init_params_buf, &node_init_buf, &grid_buf],
+            (iwx, iwy, 1),
+        );
 
         for wave in &uploaded_waves {
             let soft_buf = wave.soft.as_ref().unwrap_or(&dummy_soft_buf);
             let has_soft = u32::from(wave.soft.is_some());
-            let (dy, dz) = wave_dispatch_yz(wave.len);
+            let (dy, dz) = fold_workgroups(wave.len);
 
             match &wave.kind {
                 UploadedWaveKind::Tree {
@@ -1022,262 +963,124 @@ pub fn run_snesim_gpu(dev: Arc<GpuDevice>, input: &GpuSnesimInput<'_>) -> Result
                     classes,
                     nbrs,
                 } => {
-                    let pipe = tree_pipe
-                        .as_ref()
-                        .expect("tree pipeline compiled when tree waves exist");
-                    let tree = uploaded_trees[*level]
-                        .as_ref()
-                        .expect("validated level tree exists");
-                    let params = TreeWaveParams {
-                        wave_len: wave.len as u32,
-                        batch: batch as u32,
-                        words_per_node: words_per_node as u32,
-                        n_categories: k as u32,
-                        template_len: tree.template_len as u32,
-                        min_replicates: input.min_replicates,
-                        has_soft,
-                        has_servo: u32::from(has_servo),
-                        servo_gain: input.servo_gain,
-                        _p0: 0,
-                        _p1: 0,
-                        _p2: 0,
-                    };
-                    let params_buf = dev.uniform("snesim-tree-params", &params);
-                    let bg = dev.device().create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("snesim-tree-bg"),
-                        layout: &pipe.get_bind_group_layout(0),
-                        entries: &[
-                            wgpu::BindGroupEntry {
-                                binding: 0,
-                                resource: params_buf.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 1,
-                                resource: wave.nodes.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 2,
-                                resource: classes.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 3,
-                                resource: nbrs.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 4,
-                                resource: tree.meta.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 5,
-                                resource: tree.counts.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 6,
-                                resource: tree.children.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 7,
-                                resource: tree.scales.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 8,
-                                resource: tree.priors.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 9,
-                                resource: servo_targets_buf.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 10,
-                                resource: servo_informed_buf.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 11,
-                                resource: soft_buf.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 12,
-                                resource: keys_buf.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 13,
-                                resource: grid_buf.as_entire_binding(),
-                            },
+                    let pipe = tree_pipe.as_ref().expect("tree pipeline compiled");
+                    let tree = uploaded_trees[*level].as_ref().expect("level tree exists");
+                    let params_buf = dev.uniform(
+                        "snesim-tree-params",
+                        &TreeWaveParams {
+                            wave_len: wave.len as u32,
+                            batch: batch as u32,
+                            words_per_node: words_per_node as u32,
+                            n_categories: k as u32,
+                            template_len: tree.template_len as u32,
+                            min_replicates: input.min_replicates,
+                            has_soft,
+                            has_servo: u32::from(has_servo),
+                            servo_gain: input.servo_gain,
+                            _p0: 0,
+                            _p1: 0,
+                            _p2: 0,
+                        },
+                    );
+                    dev.dispatch(
+                        &mut encoder,
+                        pipe,
+                        &[
+                            &params_buf,
+                            &wave.nodes,
+                            classes,
+                            nbrs,
+                            &tree.meta,
+                            &tree.counts,
+                            &tree.children,
+                            &tree.scales,
+                            &tree.priors,
+                            &servo_targets_buf,
+                            &servo_informed_buf,
+                            soft_buf,
+                            &keys_buf,
+                            &grid_buf,
                         ],
-                    });
-                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                        label: Some("snesim-tree-pass"),
-                        timestamp_writes: None,
-                    });
-                    pass.set_pipeline(pipe);
-                    pass.set_bind_group(0, &bg, &[]);
-                    pass.dispatch_workgroups(words_per_node.div_ceil(64) as u32, dy, dz);
+                        (words_per_node.div_ceil(64) as u32, dy, dz),
+                    );
                 }
                 UploadedWaveKind::Bitset {
                     items,
                     inf_nbrs,
                     inf_img_offsets,
                 } => {
-                    let pipe = bitset_pipe
-                        .as_ref()
-                        .expect("bitset pipeline compiled when bitset waves exist");
-                    let ti = uploaded_ti
-                        .as_ref()
-                        .expect("TI buffers uploaded when bitset waves exist");
-                    let params = BitsetWaveParams {
-                        wave_len: wave.len as u32,
-                        batch: batch as u32,
-                        words_per_node: words_per_node as u32,
-                        n_categories: k as u32,
-                        min_replicates: input.min_replicates,
-                        has_soft,
-                        has_servo: u32::from(has_servo),
-                        servo_gain: input.servo_gain,
-                    };
-                    let params_buf = dev.uniform("snesim-bitset-params", &params);
-                    let bg = dev.device().create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("snesim-bitset-bg"),
-                        layout: &pipe.get_bind_group_layout(0),
-                        entries: &[
-                            wgpu::BindGroupEntry {
-                                binding: 0,
-                                resource: params_buf.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 1,
-                                resource: items.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 2,
-                                resource: inf_nbrs.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 3,
-                                resource: inf_img_offsets.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 4,
-                                resource: ti.meta.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 5,
-                                resource: ti.bits.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 6,
-                                resource: ti.cat_counts.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 7,
-                                resource: ti.priors.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 8,
-                                resource: servo_targets_buf.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 9,
-                                resource: servo_informed_buf.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 10,
-                                resource: soft_buf.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 11,
-                                resource: keys_buf.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 12,
-                                resource: grid_buf.as_entire_binding(),
-                            },
+                    let pipe = bitset_pipe.as_ref().expect("bitset pipeline compiled");
+                    let ti = uploaded_ti.as_ref().expect("TI buffers uploaded");
+                    let params_buf = dev.uniform(
+                        "snesim-bitset-params",
+                        &BitsetWaveParams {
+                            wave_len: wave.len as u32,
+                            batch: batch as u32,
+                            words_per_node: words_per_node as u32,
+                            n_categories: k as u32,
+                            min_replicates: input.min_replicates,
+                            has_soft,
+                            has_servo: u32::from(has_servo),
+                            servo_gain: input.servo_gain,
+                        },
+                    );
+                    dev.dispatch(
+                        &mut encoder,
+                        pipe,
+                        &[
+                            &params_buf,
+                            items,
+                            inf_nbrs,
+                            inf_img_offsets,
+                            &ti.meta,
+                            &ti.bits,
+                            &ti.cat_counts,
+                            &ti.priors,
+                            &servo_targets_buf,
+                            &servo_informed_buf,
+                            soft_buf,
+                            &keys_buf,
+                            &grid_buf,
                         ],
-                    });
-                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                        label: Some("snesim-bitset-pass"),
-                        timestamp_writes: None,
-                    });
-                    pass.set_pipeline(pipe);
-                    pass.set_bind_group(0, &bg, &[]);
-                    pass.dispatch_workgroups(words_per_node as u32, dy, dz);
+                        (words_per_node as u32, dy, dz),
+                    );
                 }
             }
 
             if let Some(servo_pipe) = &servo_pipe {
-                let s_params = ServoReduceParams {
-                    wave_len: wave.len as u32,
-                    batch: batch as u32,
-                    words_per_node: words_per_node as u32,
-                    n_categories: k as u32,
-                };
-                let s_params_buf = dev.uniform("snesim-servo-params", &s_params);
-                let s_bg = dev.device().create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("snesim-servo-bg"),
-                    layout: &servo_pipe.get_bind_group_layout(0),
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: s_params_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wave.nodes.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: grid_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: servo_informed_buf.as_entire_binding(),
-                        },
-                    ],
-                });
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("snesim-servo-pass"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(servo_pipe);
-                pass.set_bind_group(0, &s_bg, &[]);
-                pass.dispatch_workgroups(batch as u32, 1, 1);
+                let s_params_buf = dev.uniform(
+                    "snesim-servo-params",
+                    &ServoReduceParams {
+                        wave_len: wave.len as u32,
+                        batch: batch as u32,
+                        words_per_node: words_per_node as u32,
+                        n_categories: k as u32,
+                    },
+                );
+                dev.dispatch(
+                    &mut encoder,
+                    servo_pipe,
+                    &[&s_params_buf, &wave.nodes, &grid_buf, &servo_informed_buf],
+                    (batch as u32, 1, 1),
+                );
             }
         }
 
         acc.encode_batch(&mut encoder, &grid_buf, batch, words_per_node);
         props_acc.encode_batch(&mut encoder, &grid_buf, batch, words_per_node);
 
-        let batch_keeps: Vec<(usize, usize)> = input
-            .keep_indices
-            .iter()
-            .copied()
-            .enumerate()
-            .filter(|&(_, r)| r >= start && r < start + batch)
-            .collect();
-
+        let keeps = batch_keeps(input.keep_indices, start, batch);
         dev.queue().submit(Some(encoder.finish()));
-
-        if !batch_keeps.is_empty() {
-            let host: Vec<u32> = dev.read_buffer(&grid_buf, active_words)?;
-            for (out_pos, r) in batch_keeps {
-                let local_b = r - start;
-                let w = local_b >> 2;
-                let shift = (local_b & 3) * 8;
-                let mut real = Vec::with_capacity(n_nodes);
-                for node in 0..n_nodes {
-                    real.push(((host[node * words_per_node + w] >> shift) & 0xFF) as u8);
-                }
-                kept_out[out_pos] = real;
-            }
-        }
-
+        dev.read_kept_packed_cats(&grid_buf, n_nodes, words_per_node, &keeps, &mut kept_slots)?;
         start += batch;
     }
 
-    let counts = acc.finish()?;
-    let proportions = props_acc.finish()?;
     Ok(GpuSnesimOutput {
-        counts,
-        proportions,
-        kept: kept_out,
+        counts: acc.finish()?,
+        proportions: props_acc.finish()?,
+        kept: kept_slots
+            .into_iter()
+            .map(Option::unwrap_or_default)
+            .collect(),
     })
 }

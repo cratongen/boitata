@@ -76,6 +76,18 @@ fn estimator(name: &str) -> PyResult<Estimator> {
     }
 }
 
+fn anisotropy_spec(rotation: Limits, ratios: Limits) -> PyResult<AnisotropySpec> {
+    let rotation = per_structure(rotation, 3, "rotation")?;
+    let ratios = per_structure(ratios, 2, "ratios")?;
+    Ok(AnisotropySpec {
+        azimuth: rotation[0],
+        dip: rotation[1],
+        rake: rotation[2],
+        semi: ratios[0],
+        minor: ratios[1],
+    })
+}
+
 fn weighting(name: &str) -> PyResult<Weighting> {
     match name {
         "uniform" => Ok(Weighting::Uniform),
@@ -445,17 +457,7 @@ impl Variogram {
     ) -> PyResult<Self> {
         same_length(experimentals.len(), directions.len(), "directions")?;
         let spec = nested(model, nugget, sills, ranges)?;
-        let (rotation, ratios) = (
-            per_structure(rotation, 3, "rotation")?,
-            per_structure(ratios, 2, "ratios")?,
-        );
-        let aniso = AnisotropySpec {
-            azimuth: rotation[0],
-            dip: rotation[1],
-            rake: rotation[2],
-            semi: ratios[0],
-            minor: ratios[1],
-        };
+        let aniso = anisotropy_spec(rotation, ratios)?;
         let exps: Vec<Experimental> = experimentals.iter().map(|e| e.0.clone()).collect();
         let fitted = fit_directional(
             &exps,
@@ -1476,17 +1478,7 @@ impl Coregionalization {
         }
         let nugget = (!nugget).then_some(Limit::Fixed(0.0));
         let spec = nested(model, nugget, None, ranges)?;
-        let (rotation, ratios) = (
-            per_structure(rotation, 3, "rotation")?,
-            per_structure(ratios, 2, "ratios")?,
-        );
-        let aniso = AnisotropySpec {
-            azimuth: rotation[0],
-            dip: rotation[1],
-            rake: rotation[2],
-            semi: ratios[0],
-            minor: ratios[1],
-        };
+        let aniso = anisotropy_spec(rotation, ratios)?;
         let geometry = directions.as_deref().map(|d| (d, &aniso));
         let fit = if intrinsic {
             fit_intrinsic

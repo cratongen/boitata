@@ -8,9 +8,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::args::{self, Label, array1, column, optional_finite, pick, points, same_length};
 use crate::categories::{Categories, labels, refs};
-use crate::estimation::{Search, codes, plain_searches, sample_columns, samples_from};
+use crate::estimation::{Search, codes, plain_searches};
 use crate::indicator::{
     diagnostic_columns, diagnostics_table, push_diagnostics, restore_diagnostics,
+    weighted_samples_columns, weighted_samples_restore,
 };
 use crate::invalid;
 use crate::persist::{self, Columns, Found, Tabular};
@@ -336,18 +337,11 @@ impl Tabular for CategoricalIndicatorKriging {
     }
 
     fn columns(&self) -> Option<Columns> {
-        self.samples.as_ref().map(|(samples, weights)| {
-            let mut columns = sample_columns(samples);
-            if let Some(w) = weights {
-                columns.push(persist::column("weight", w.iter().copied()));
-            }
-            columns
-        })
+        weighted_samples_columns(&self.samples)
     }
 
     fn restore(&mut self, columns: Found) -> PyResult<()> {
-        let weights = columns.values("weight").ok();
-        let samples = samples_from(&columns)?;
+        let (samples, weights) = weighted_samples_restore(&columns)?;
         self.model
             .proportions(&samples, weights.as_deref())
             .map_err(invalid)?;

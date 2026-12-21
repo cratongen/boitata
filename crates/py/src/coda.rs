@@ -16,6 +16,20 @@ fn by_row<'py>(
     Ok(array2(py, &out).into_any())
 }
 
+fn by_pair<T>(
+    a: &Bound<PyAny>,
+    b: &Bound<PyAny>,
+    f: impl Fn(&[f64], &[f64]) -> coda::Result<T>,
+) -> PyResult<Vec<T>> {
+    let (a, b) = (rows(a, "a")?, rows(b, "b")?);
+    same_length(a.len(), b.len(), "b")?;
+    a.iter()
+        .zip(&b)
+        .map(|(a, b)| f(a, b))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(invalid)
+}
+
 /// Rescales each row of parts to sum to `total`.
 #[pyfunction]
 #[pyo3(signature = (parts, *, total=1.0))]
@@ -126,15 +140,7 @@ fn aitchison_distance<'py>(
     a: &Bound<PyAny>,
     b: &Bound<PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let (a, b) = (rows(a, "a")?, rows(b, "b")?);
-    same_length(a.len(), b.len(), "b")?;
-    let d = a
-        .iter()
-        .zip(&b)
-        .map(|(a, b)| coda::aitchison_distance(a, b))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(invalid)?;
-    Ok(array1(py, d).into_any())
+    Ok(array1(py, by_pair(a, b, coda::aitchison_distance)?).into_any())
 }
 
 /// Each row of `parts` with the values below their detection limit replaced
@@ -215,15 +221,7 @@ fn perturbation<'py>(
     a: &Bound<PyAny>,
     b: &Bound<PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let (a, b) = (rows(a, "a")?, rows(b, "b")?);
-    same_length(a.len(), b.len(), "b")?;
-    let out = a
-        .iter()
-        .zip(&b)
-        .map(|(a, b)| coda::perturbation(a, b))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(invalid)?;
-    Ok(array2(py, &out).into_any())
+    Ok(array2(py, &by_pair(a, b, coda::perturbation)?).into_any())
 }
 
 /// Powering, the simplex scaling: each closed row to the power `alpha`.
@@ -240,15 +238,7 @@ fn aitchison_inner_product<'py>(
     a: &Bound<PyAny>,
     b: &Bound<PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let (a, b) = (rows(a, "a")?, rows(b, "b")?);
-    same_length(a.len(), b.len(), "b")?;
-    let out = a
-        .iter()
-        .zip(&b)
-        .map(|(a, b)| coda::aitchison_inner_product(a, b))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(invalid)?;
-    Ok(array1(py, out).into_any())
+    Ok(array1(py, by_pair(a, b, coda::aitchison_inner_product)?).into_any())
 }
 
 /// Aitchison norm of each row: the length of its clr coordinates.

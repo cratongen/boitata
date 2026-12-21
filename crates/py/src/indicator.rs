@@ -21,6 +21,106 @@ use crate::table::Table;
 use crate::transforms::nullable;
 use crate::variogram::Variogram;
 
+pub(crate) fn fit_weighted_samples(
+    py: Python,
+    coords: &Bound<PyAny>,
+    values: &Bound<PyAny>,
+    weights: Option<&Bound<PyAny>>,
+    holes: Option<&Bound<PyAny>>,
+    despike: bool,
+) -> PyResult<(Option<String>, Vec<Sample>, Option<Vec<f64>>)> {
+    let data = Some(coords);
+    let unit = crate::units::of(values, data)?;
+    let locs = points(coords)?;
+    let mut values = finite(&column(data, values, "values")?, "values")?;
+    same_length(locs.len(), values.len(), "values")?;
+    if despike {
+        let radii = transforms::default_radii(&locs);
+        values = transforms::despike(&locs, &[values], &radii, 0)
+            .map_err(invalid)?
+            .remove(0);
+    }
+    let weights = weights.map(|w| column(data, w, "weights")).transpose()?;
+    let weights = optional_finite(weights.as_ref(), "weights")?;
+    if let Some(w) = &weights {
+        same_length(locs.len(), w.len(), "weights")?;
+        if w.iter().any(|v| *v < 0.0) || w.iter().sum::<f64>() <= 0.0 {
+            return Err(invalid("weights must be >= 0 and not all 0"));
+        }
+    }
+    let holes = holes.map(|h| column(data, h, "holes")).transpose()?;
+    let holes = args::holes(holes.as_ref(), locs.len())?;
+    let keep = distinct(py, &locs, holes.as_ref().map(|h| &h.0[..]))?;
+    let samples = keep
+        .iter()
+        .map(|&i| match &holes {
+            Some((_, ids)) => Sample::with_hole(locs[i], values[i], ids[i]),
+            None => Sample::new(locs[i], values[i]),
+        })
+        .collect();
+    Ok((unit, samples, weights.map(|w| pick(&w, &keep))))
+}
+
+pub(crate) fn weighted_samples_columns(
+    samples: &Option<(Vec<Sample>, Option<Vec<f64>>)>,
+) -> Option<Columns> {
+    samples.as_ref().map(|(samples, weights)| {
+        let mut columns = sample_columns(samples);
+        if let Some(w) = weights {
+            columns.push(persist::column("weight", w.iter().copied()));
+        }
+        columns
+    })
+}
+
+pub(crate) fn weighted_samples_restore(
+    columns: &Found,
+) -> PyResult<(Vec<Sample>, Option<Vec<f64>>)> {
+    Ok((samples_from(columns)?, columns.values("weight").ok()))
+}
+
+macro_rules! impl_weighted_samples {
+    ($ty:ty, $name:literal) => {
+        impl $ty {
+            fn fitted(&self) -> PyResult<&(Vec<Sample>, Option<Vec<f64>>)> {
+                self.samples
+                    .as_ref()
+                    .ok_or_else(|| invalid(concat!($name, " is not fitted; call fit first")))
+            }
+        }
+
+        impl Tabular for $ty {
+            fn rows(&self) -> Option<usize> {
+                self.samples.as_ref().map(|s| s.0.len())
+            }
+
+            fn columns(&self) -> Option<Columns> {
+                crate::indicator::weighted_samples_columns(&self.samples)
+            }
+
+            fn restore(&mut self, columns: Found) -> PyResult<()> {
+                self.samples = Some(crate::indicator::weighted_samples_restore(&columns)?);
+                Ok(())
+            }
+        }
+    };
+}
+pub(crate) use impl_weighted_samples;
+
+pub(crate) fn block_discretization(
+    targets: &Bound<PyAny>,
+    discretization: Option<(usize, usize, usize)>,
+) -> PyResult<Option<Vec<(f64, f64, f64)>>> {
+    discretization
+        .map(|d| {
+            let model = targets
+                .cast::<PyBlockModel>()
+                .map_err(|_| invalid("discretization needs BlockModel targets"))?;
+            offsets(&model.get().0, d)
+        })
+        .transpose()
+}
+
 /// The diagnostics columns, `correction` among them, when predicted with them.
 pub(crate) fn diagnostic_columns<'a>(
     diagnostics: Option<&'a IndicatorDiagnostics>,
@@ -198,30 +298,10 @@ impl MultipleIndicatorKriging {
         weights: Option<&Bound<PyAny>>,
         holes: Option<&Bound<PyAny>>,
     ) -> PyResult<PyRefMut<'py, Self>> {
-        let data = Some(coords);
-        slf.unit = crate::units::of(values, Some(coords))?;
-        let locs = points(coords)?;
-        let values = finite(&column(data, values, "values")?, "values")?;
-        same_length(locs.len(), values.len(), "values")?;
-        let weights = weights.map(|w| column(data, w, "weights")).transpose()?;
-        let weights = optional_finite(weights.as_ref(), "weights")?;
-        if let Some(w) = &weights {
-            same_length(locs.len(), w.len(), "weights")?;
-            if w.iter().any(|v| *v < 0.0) || w.iter().sum::<f64>() <= 0.0 {
-                return Err(invalid("weights must be >= 0 and not all 0"));
-            }
-        }
-        let holes = holes.map(|h| column(data, h, "holes")).transpose()?;
-        let holes = args::holes(holes.as_ref(), locs.len())?;
-        let keep = distinct(slf.py(), &locs, holes.as_ref().map(|h| &h.0[..]))?;
-        let samples = keep
-            .iter()
-            .map(|&i| match &holes {
-                Some((_, ids)) => Sample::with_hole(locs[i], values[i], ids[i]),
-                None => Sample::new(locs[i], values[i]),
-            })
-            .collect();
-        slf.samples = Some((samples, weights.map(|w| pick(&w, &keep))));
+        let (unit, samples, weights) =
+            fit_weighted_samples(slf.py(), coords, values, weights, holes, false)?;
+        slf.unit = unit;
+        slf.samples = Some((samples, weights));
         Ok(slf)
     }
 
@@ -264,15 +344,7 @@ impl MultipleIndicatorKriging {
             .transpose()?
             .unwrap_or_default();
         let (samples, weights) = self.fitted()?;
-        let block = match discretization {
-            None => None,
-            Some(d) => {
-                let model = targets
-                    .cast::<PyBlockModel>()
-                    .map_err(|_| invalid("discretization needs BlockModel targets"))?;
-                Some(offsets(&model.get().0, d)?)
-            }
-        };
+        let block = block_discretization(targets, discretization)?;
         let targets = crate::estimation::leveled(targets, samples.iter().map(|s| s.loc))?;
         let local = anisotropy.map(|a| a.at_targets(&targets));
         py.detach(|| {
@@ -474,35 +546,7 @@ pub(crate) fn offsets(
     Ok(disc(d).offsets(model.geometry()))
 }
 
-impl MultipleIndicatorKriging {
-    fn fitted(&self) -> PyResult<&(Vec<Sample>, Option<Vec<f64>>)> {
-        self.samples
-            .as_ref()
-            .ok_or_else(|| invalid("MultipleIndicatorKriging is not fitted; call fit first"))
-    }
-}
-
-impl Tabular for MultipleIndicatorKriging {
-    fn rows(&self) -> Option<usize> {
-        self.samples.as_ref().map(|s| s.0.len())
-    }
-
-    fn columns(&self) -> Option<Columns> {
-        self.samples.as_ref().map(|(samples, weights)| {
-            let mut columns = sample_columns(samples);
-            if let Some(w) = weights {
-                columns.push(persist::column("weight", w.iter().copied()));
-            }
-            columns
-        })
-    }
-
-    fn restore(&mut self, columns: Found) -> PyResult<()> {
-        let weights = columns.values("weight").ok();
-        self.samples = Some((samples_from(&columns)?, weights));
-        Ok(())
-    }
-}
+impl_weighted_samples!(MultipleIndicatorKriging, "MultipleIndicatorKriging");
 
 /// Conditional distribution at every target from multiple indicator or
 /// multigaussian kriging.

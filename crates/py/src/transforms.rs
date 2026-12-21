@@ -29,6 +29,16 @@ fn not_fitted(name: &str) -> PyErr {
     invalid(format!("{name} is not fitted; call fit first"))
 }
 
+macro_rules! impl_fitted {
+    ($ty:ty, $inner:ty, $name:literal) => {
+        impl $ty {
+            fn fitted(&self) -> PyResult<&$inner> {
+                self.fitted.as_ref().ok_or_else(|| not_fitted($name))
+            }
+        }
+    };
+}
+
 /// Finite values: `arg`, or the column of `data` it names.
 fn one(data: Option<&Bound<PyAny>>, arg: &Bound<PyAny>, what: &str) -> PyResult<Vec<f64>> {
     finite(&column(data, arg, what)?, what)
@@ -190,13 +200,7 @@ impl Reference {
     }
 }
 
-impl NormalScore {
-    fn fitted(&self) -> PyResult<&CoreNormalScore> {
-        self.fitted
-            .as_ref()
-            .ok_or_else(|| not_fitted("NormalScore"))
-    }
-}
+impl_fitted!(NormalScore, CoreNormalScore, "NormalScore");
 
 crate::json_pymethods! {
 impl NormalScore {
@@ -353,13 +357,9 @@ pub struct Anamorphosis {
     unit: Option<String>,
 }
 
-impl Anamorphosis {
-    fn fitted(&self) -> PyResult<&HermiteAnamorphosis> {
-        self.fitted
-            .as_ref()
-            .ok_or_else(|| not_fitted("HermiteAnamorphosis"))
-    }
+impl_fitted!(Anamorphosis, HermiteAnamorphosis, "HermiteAnamorphosis");
 
+impl Anamorphosis {
     pub fn inner(&self) -> PyResult<HermiteAnamorphosis> {
         self.fitted().cloned()
     }
@@ -600,11 +600,7 @@ pub struct Ppmt {
     unit: Option<String>,
 }
 
-impl Ppmt {
-    fn fitted(&self) -> PyResult<&CorePpmt> {
-        self.fitted.as_ref().ok_or_else(|| not_fitted("PPMT"))
-    }
-}
+impl_fitted!(Ppmt, CorePpmt, "PPMT");
 
 crate::json_pymethods! {
 impl Ppmt {
@@ -749,13 +745,13 @@ fn default_neighbors() -> usize {
     16
 }
 
-impl GaussianImputer {
-    fn fitted(&self) -> PyResult<&transforms::GaussianImputer> {
-        self.fitted
-            .as_ref()
-            .ok_or_else(|| not_fitted("GaussianImputer"))
-    }
+impl_fitted!(
+    GaussianImputer,
+    transforms::GaussianImputer,
+    "GaussianImputer"
+);
 
+impl GaussianImputer {
     /// An imputer fitted to `data`, with the settings of this one.
     pub(crate) fn fit_like(
         &self,
@@ -949,13 +945,7 @@ pub struct KernelDensity {
     fitted: Option<transforms::KernelDensity>,
 }
 
-impl KernelDensity {
-    fn fitted(&self) -> PyResult<&transforms::KernelDensity> {
-        self.fitted
-            .as_ref()
-            .ok_or_else(|| not_fitted("KernelDensity"))
-    }
-}
+impl_fitted!(KernelDensity, transforms::KernelDensity, "KernelDensity");
 
 crate::json_pymethods! {
 impl KernelDensity {
@@ -1292,11 +1282,7 @@ pub struct Pca {
     unit: Option<String>,
 }
 
-impl Pca {
-    fn fitted(&self) -> PyResult<&(CorePca, usize)> {
-        self.fitted.as_ref().ok_or_else(|| not_fitted("PCA"))
-    }
-}
+impl_fitted!(Pca, (CorePca, usize), "PCA");
 
 crate::json_pymethods! {
 impl Pca {
@@ -1397,11 +1383,7 @@ pub struct Maf {
     unit: Option<String>,
 }
 
-impl Maf {
-    fn fitted(&self) -> PyResult<&(CoreMaf, usize)> {
-        self.fitted.as_ref().ok_or_else(|| not_fitted("MAF"))
-    }
-}
+impl_fitted!(Maf, (CoreMaf, usize), "MAF");
 
 crate::json_pymethods! {
 impl Maf {
@@ -1488,13 +1470,7 @@ pub struct StepwiseConditional {
     unit: Option<String>,
 }
 
-impl StepwiseConditional {
-    fn fitted(&self) -> PyResult<&CoreSct> {
-        self.fitted
-            .as_ref()
-            .ok_or_else(|| not_fitted("StepwiseConditional"))
-    }
-}
+impl_fitted!(StepwiseConditional, CoreSct, "StepwiseConditional");
 
 crate::json_pymethods! {
 impl StepwiseConditional {
@@ -2551,36 +2527,30 @@ pub(crate) fn decorrelation(
 
 /// The `to_json` of a decorrelation template.
 pub(crate) fn decorrelation_json(transform: &Bound<PyAny>) -> PyResult<String> {
-    use crate::persist::to_json;
-    if let Ok(t) = transform.cast::<Pca>() {
-        to_json(&*t.borrow())
-    } else if let Ok(t) = transform.cast::<Maf>() {
-        to_json(&*t.borrow())
-    } else if let Ok(t) = transform.cast::<StepwiseConditional>() {
-        to_json(&*t.borrow())
-    } else if let Ok(t) = transform.cast::<Ppmt>() {
-        to_json(&*t.borrow())
-    } else {
-        Err(invalid(NOT_DECORRELATION))
+    macro_rules! try_json {
+        ($($t:ty),+) => {
+            $(if let Ok(t) = transform.cast::<$t>() {
+                return crate::persist::to_json(&*t.borrow());
+            })+
+        };
     }
+    try_json!(Pca, Maf, StepwiseConditional, Ppmt);
+    Err(invalid(NOT_DECORRELATION))
 }
 
 /// A decorrelation template from its `to_json`.
 pub(crate) fn decorrelation_from_json(py: Python, text: &str) -> PyResult<Py<PyAny>> {
-    use crate::persist::from_json;
     let value: serde_json::Value = serde_json::from_str(text).map_err(invalid)?;
     let kind = value["type"].as_str().unwrap_or_default();
-    Ok(if kind == <Pca as pyo3::PyClass>::NAME {
-        Py::new(py, from_json::<Pca>(text)?)?.into_any()
-    } else if kind == <Maf as pyo3::PyClass>::NAME {
-        Py::new(py, from_json::<Maf>(text)?)?.into_any()
-    } else if kind == <StepwiseConditional as pyo3::PyClass>::NAME {
-        Py::new(py, from_json::<StepwiseConditional>(text)?)?.into_any()
-    } else if kind == <Ppmt as pyo3::PyClass>::NAME {
-        Py::new(py, from_json::<Ppmt>(text)?)?.into_any()
-    } else {
-        return Err(invalid(NOT_DECORRELATION));
-    })
+    macro_rules! try_from {
+        ($($t:ty),+) => {
+            $(if kind == <$t as pyo3::PyClass>::NAME {
+                return Ok(Py::new(py, crate::persist::from_json::<$t>(text)?)?.into_any());
+            })+
+        };
+    }
+    try_from!(Pca, Maf, StepwiseConditional, Ppmt);
+    Err(invalid(NOT_DECORRELATION))
 }
 
 pub(crate) const NOT_DECORRELATION: &str =

@@ -172,6 +172,14 @@ fn describe_by(
     let w = weights_or_volumes(data, weights, n)?;
     let mut rows = eda::describe_by(&values, &codes, w.as_deref(), &quantiles).map_err(invalid)?;
     rows.retain(|(c, _)| labelled(&names, *c));
+    let columns = summary_columns(&rows, &quantiles);
+    table("category", &names, &rows, columns)
+}
+
+fn summary_columns(
+    rows: &[(Option<u32>, eda::Summary)],
+    quantiles: &[f64],
+) -> Vec<(String, ArrayRef)> {
     let col = |f: &dyn Fn(&eda::Summary) -> f64| nullable(rows.iter().map(|(_, s)| f(s)));
     let mut columns: Vec<(String, ArrayRef)> = vec![(
         "n".into(),
@@ -192,7 +200,7 @@ fn describe_by(
     for (j, p) in quantiles.iter().enumerate() {
         columns.push((quantile_name(*p), col(&|s| s.quantiles[j])));
     }
-    table("category", &names, &rows, columns)
+    columns
 }
 
 /// Grade-tonnage curve straight from the data: tonnage, mean grade and metal at
@@ -1077,26 +1085,7 @@ fn soft_boundary<'py>(
             (Some(code), s)
         })
         .collect();
-    let col = |f: &dyn Fn(&eda::Summary) -> f64| nullable(rows.iter().map(|(_, s)| f(s)));
-    let mut columns: Vec<(String, ArrayRef)> = vec![(
-        "n".into(),
-        Arc::new(UInt64Array::from_iter_values(
-            rows.iter().map(|(_, s)| s.n as u64),
-        )),
-    )];
-    for (k, f) in [
-        ("mean", (|s| s.mean) as fn(&eda::Summary) -> f64),
-        ("variance", |s| s.variance),
-        ("std", |s| s.std),
-        ("cv", |s| s.cv),
-        ("min", |s| s.min),
-        ("max", |s| s.max),
-    ] {
-        columns.push((k.into(), col(&f)));
-    }
-    for (j, p) in quantiles.iter().enumerate() {
-        columns.push((quantile_name(*p), col(&|s| s.quantiles[j])));
-    }
+    let columns = summary_columns(&rows, &quantiles);
     let table = table("kind", &names, &rows, columns)?;
     Ok((added.into_any(), table))
 }

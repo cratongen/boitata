@@ -2,15 +2,14 @@ use estimation::{IndicatorSummary as CoreSummary, Multigaussian, Sample, Search 
 use pyo3::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::args::{
-    self, array1, column, distinct, finite, optional_finite, pick, points, same_length,
-};
+use crate::args::array1;
 use crate::categorical::by_target;
-use crate::containers::PyBlockModel;
-use crate::estimation::{sample_columns, samples_from, searches};
-use crate::indicator::{IndicatorSummary, offsets};
+use crate::estimation::searches;
+use crate::indicator::{
+    IndicatorSummary, block_discretization, fit_weighted_samples, impl_weighted_samples,
+};
 use crate::invalid;
-use crate::persist::{self, Columns, Found, Tabular};
+use crate::persist::{Columns, Found, Tabular};
 use crate::variogram::Variogram;
 
 /// Multigaussian kriging: the values take a normal-score transform, the
@@ -91,36 +90,10 @@ impl MultigaussianKriging {
         holes: Option<&Bound<PyAny>>,
         despike: bool,
     ) -> PyResult<PyRefMut<'py, Self>> {
-        let data = Some(coords);
-        slf.unit = crate::units::of(values, Some(coords))?;
-        let locs = points(coords)?;
-        let mut values = finite(&column(data, values, "values")?, "values")?;
-        same_length(locs.len(), values.len(), "values")?;
-        if despike {
-            let radii = transforms::default_radii(&locs);
-            values = transforms::despike(&locs, &[values], &radii, 0)
-                .map_err(invalid)?
-                .remove(0);
-        }
-        let weights = weights.map(|w| column(data, w, "weights")).transpose()?;
-        let weights = optional_finite(weights.as_ref(), "weights")?;
-        if let Some(w) = &weights {
-            same_length(locs.len(), w.len(), "weights")?;
-            if w.iter().any(|v| *v < 0.0) || w.iter().sum::<f64>() <= 0.0 {
-                return Err(invalid("weights must be >= 0 and not all 0"));
-            }
-        }
-        let holes = holes.map(|h| column(data, h, "holes")).transpose()?;
-        let holes = args::holes(holes.as_ref(), locs.len())?;
-        let keep = distinct(slf.py(), &locs, holes.as_ref().map(|h| &h.0[..]))?;
-        let samples = keep
-            .iter()
-            .map(|&i| match &holes {
-                Some((_, ids)) => Sample::with_hole(locs[i], values[i], ids[i]),
-                None => Sample::new(locs[i], values[i]),
-            })
-            .collect();
-        slf.samples = Some((samples, weights.map(|w| pick(&w, &keep))));
+        let (unit, samples, weights) =
+            fit_weighted_samples(slf.py(), coords, values, weights, holes, despike)?;
+        slf.unit = unit;
+        slf.samples = Some((samples, weights));
         Ok(slf)
     }
 
@@ -160,15 +133,7 @@ impl MultigaussianKriging {
             .transpose()?
             .unwrap_or_default();
         let (samples, weights) = self.fitted()?;
-        let block = match discretization {
-            None => None,
-            Some(d) => {
-                let model = targets
-                    .cast::<PyBlockModel>()
-                    .map_err(|_| invalid("discretization needs BlockModel targets"))?;
-                Some(offsets(&model.get().0, d)?)
-            }
-        };
+        let block = block_discretization(targets, discretization)?;
         let targets = crate::estimation::leveled(targets, samples.iter().map(|s| s.loc))?;
         py.detach(|| {
             self.model.predict(
@@ -241,35 +206,7 @@ impl MultigaussianKriging {
 }
 }
 
-impl MultigaussianKriging {
-    fn fitted(&self) -> PyResult<&(Vec<Sample>, Option<Vec<f64>>)> {
-        self.samples
-            .as_ref()
-            .ok_or_else(|| invalid("MultigaussianKriging is not fitted; call fit first"))
-    }
-}
-
-impl Tabular for MultigaussianKriging {
-    fn rows(&self) -> Option<usize> {
-        self.samples.as_ref().map(|s| s.0.len())
-    }
-
-    fn columns(&self) -> Option<Columns> {
-        self.samples.as_ref().map(|(samples, weights)| {
-            let mut columns = sample_columns(samples);
-            if let Some(w) = weights {
-                columns.push(persist::column("weight", w.iter().copied()));
-            }
-            columns
-        })
-    }
-
-    fn restore(&mut self, columns: Found) -> PyResult<()> {
-        let weights = columns.values("weight").ok();
-        self.samples = Some((samples_from(&columns)?, weights));
-        Ok(())
-    }
-}
+impl_weighted_samples!(MultigaussianKriging, "MultigaussianKriging");
 
 pub fn register(m: &Bound<PyModule>) -> PyResult<()> {
     m.add_class::<MultigaussianKriging>()

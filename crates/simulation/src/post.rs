@@ -153,7 +153,7 @@ pub struct TonnageOptions {
 
 /// Per-realization grade–tonnage curves, `[group][cutoff][realization]`;
 /// groups are the categories ascending, then all targets (`None`).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RealizedTonnage {
     pub cutoffs: Vec<f64>,
     pub groups: Vec<Option<u32>>,

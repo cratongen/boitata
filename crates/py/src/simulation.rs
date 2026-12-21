@@ -30,6 +30,151 @@ fn err(e: simulation::SimError) -> PyErr {
     }
 }
 
+fn resolve_device(device: Option<&str>) -> PyResult<simulation::Device> {
+    match device {
+        Some(name) => simulation::Device::parse(name).map_err(|e| invalid(e.to_string())),
+        None => Ok(simulation::default_device()),
+    }
+}
+
+fn should_use_gpu(device: Option<&str>, gpu_why: Option<&str>, name: &str) -> PyResult<bool> {
+    match resolve_device(device)? {
+        simulation::Device::Cpu => Ok(false),
+        simulation::Device::Gpu => match gpu_why {
+            Some(why) => Err(invalid(format!(
+                "device='gpu' does not yet support {why} for {name}; use device='cpu' or 'auto'"
+            ))),
+            None => Ok(true),
+        },
+        simulation::Device::Auto => Ok(gpu_why.is_none() && simulation::gpu_available()),
+    }
+}
+
+fn select_lattice(
+    path: Option<&str>,
+    lattice: Option<simulation::Lattice>,
+    unsupported: Option<&str>,
+) -> PyResult<Option<simulation::Lattice>> {
+    match (path, unsupported) {
+        (Some("random"), _) | (None, Some(_)) => Ok(None),
+        (None | Some("shared"), None) => Ok(lattice),
+        (Some("shared"), Some(why)) => Err(invalid(format!(
+            "path='shared' does not support {why}; use path='random'"
+        ))),
+        (Some(other), _) => Err(invalid(format!(
+            "path must be 'shared' or 'random', got {other:?}"
+        ))),
+    }
+}
+
+fn parse_cutoffs(
+    unit: Option<&str>,
+    cutoffs: Option<&Bound<PyAny>>,
+    gt_cutoffs: Option<&Bound<PyAny>>,
+) -> PyResult<(Vec<f64>, Option<Vec<f64>>)> {
+    let cutoffs = cutoffs
+        .map(|c| crate::units::values(c, unit, "cutoffs"))
+        .transpose()?
+        .unwrap_or_default();
+    let gt = gt_cutoffs
+        .map(|c| crate::units::values(c, unit, "grade_tonnage_cutoffs"))
+        .transpose()?;
+    Ok((cutoffs, gt))
+}
+
+fn check_target_units(
+    coords_unit: Option<&str>,
+    coords_crs: Option<&str>,
+    targets: &Bound<PyAny>,
+) -> PyResult<()> {
+    boitata_core::units::same_length_unit(
+        ("samples", coords_unit),
+        ("targets", crate::units::length_of(targets)?.as_deref()),
+    )
+    .map_err(invalid)?;
+    crate::units::check_crs(coords_crs, targets, ("samples", "targets"))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn passes_common<'py>(
+    py: Python<'py>,
+    d: Option<&Data>,
+    fitted_domains: Option<&[Label]>,
+    search: &[Search],
+    variogram: &CoreVariogram,
+    targets: &Bound<PyAny>,
+    anisotropy: Option<PyRef<crate::lva::LocalAnisotropy>>,
+    domains: Option<&Bound<PyAny>>,
+    domain_column: Option<&str>,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let d = d.ok_or_else(not_fitted)?;
+    let grid = crate::estimation::leveled(targets, d.locs.iter().copied())?;
+    let domains = domain_arg(targets, domains, domain_column)?;
+    let nodes = node_domains(fitted_domains, domains.as_ref(), grid.len(), "passes")?;
+    let search = resolved(search, fitted_domains)?;
+    let local = anisotropy.map(|a| a.at_targets(&grid));
+    let passes = py
+        .detach(|| {
+            simulation::sgs_passes(
+                &d.locs,
+                &d.values,
+                d.holes.as_deref(),
+                zoned(d, &nodes),
+                &grid,
+                variogram,
+                &search,
+                local.as_ref(),
+            )
+        })
+        .map_err(err)?;
+    Ok(array1(
+        py,
+        passes
+            .into_iter()
+            .map(|p| p.map_or(f64::NAN, |p| (p + 1) as f64))
+            .collect(),
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fit_continuous(
+    length_unit: Option<&str>,
+    unit: &mut Option<String>,
+    coords_unit: &mut Option<String>,
+    coords_crs: &mut Option<String>,
+    coords: &Bound<PyAny>,
+    values: &Bound<PyAny>,
+    weights: Option<&Bound<PyAny>>,
+    holes: Option<&Bound<PyAny>>,
+    trend: Option<&Bound<PyAny>>,
+    domains: Option<&Bound<PyAny>>,
+    domain_column: Option<&str>,
+    secondary: Option<&Bound<PyAny>>,
+    classes: Option<usize>,
+    search: &[Search],
+) -> PyResult<(Data, Option<Vec<Label>>)> {
+    *unit = crate::units::of(values, Some(coords))?;
+    *coords_unit = crate::units::length_of(coords)?;
+    *coords_crs = crate::units::crs_of(coords)?;
+    boitata_core::units::same_length_unit(
+        ("the variogram and search lengths", length_unit),
+        ("samples", coords_unit.as_deref()),
+    )
+    .map_err(invalid)?;
+    data(
+        coords,
+        values,
+        weights,
+        holes,
+        trend,
+        domains,
+        domain_column,
+        secondary,
+        classes,
+        search,
+    )
+}
+
 fn not_fitted() -> PyErr {
     invalid("simulator is not fitted; call fit first")
 }
@@ -1045,13 +1190,8 @@ fn gpu_memory_budget(memory: Option<f64>) -> PyResult<u64> {
 /// Bytes a run may take: `memory` when given, else 70 % of the memory
 /// available now.
 fn memory_budget(py: Python, memory: Option<f64>) -> PyResult<u64> {
-    if let Some(m) = memory {
-        if !(m.is_finite() && m >= 1.0) {
-            return Err(invalid(format!(
-                "memory is {m}; give the bytes the run may take, a finite number of at least 1"
-            )));
-        }
-        return Ok(m.min(u64::MAX as f64) as u64);
+    if memory.is_some() {
+        return gpu_memory_budget(memory);
     }
     let free: u64 = py
         .import("boitata._memory")?
@@ -1059,6 +1199,16 @@ fn memory_budget(py: Python, memory: Option<f64>) -> PyResult<u64> {
         .call0()?
         .extract()?;
     Ok(free / 10 * 7)
+}
+
+fn wrap_summary(
+    res: simulation::Result<ContinuousSummary>,
+    upscale: &Rows,
+    unit: &Option<String>,
+    tonnes: &Option<String>,
+) -> PyResult<SimulationSummary> {
+    res.map(|s| SimulationSummary(s, upscale.labels.clone(), unit.clone(), tonnes.clone()))
+        .map_err(err)
 }
 
 /// Bytes a sequential simulation takes per node while one realization is
@@ -1268,35 +1418,17 @@ impl Sgs {
         domains: Option<&Bound<PyAny>>,
         domain_column: Option<&str>,
     ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-        let d = self.data.as_ref().ok_or_else(not_fitted)?;
-        let grid = crate::estimation::leveled(targets, d.locs.iter().copied())?;
-        let domains = domain_arg(targets, domains, domain_column)?;
-        let nodes = node_domains(
+        passes_common(
+            py,
+            self.data.as_ref(),
             self.domains.as_deref(),
-            domains.as_ref(),
-            grid.len(),
-            "passes",
-        )?;
-        let search = resolved(&self.search, self.domains.as_deref())?;
-        let local = anisotropy.map(|a| a.at_targets(&grid));
-        let passes = py
-            .detach(|| {
-                simulation::sgs_passes(
-                    &d.locs,
-                    &d.values,
-                    d.holes.as_deref(),
-                    zoned(d, &nodes),
-                    &grid,
-                    &self.variogram,
-                    &search,
-                    local.as_ref(),
-                )
-            })
-            .map_err(err)?;
-        let passes = passes
-            .into_iter()
-            .map(|p| p.map_or(f64::NAN, |p| (p + 1) as f64));
-        Ok(array1(py, passes.collect()))
+            &self.search,
+            &self.variogram,
+            targets,
+            anisotropy,
+            domains,
+            domain_column,
+        )
     }
 
     /// Takes the conditioning data. Samples sharing a location keep the
@@ -1358,18 +1490,12 @@ impl Sgs {
         if correlation.is_some() && secondary.is_none() {
             return Err(invalid("correlation needs secondary"));
         }
-        slf.unit = crate::units::of(values, Some(coords))?;
-        slf.coords_unit = crate::units::length_of(coords)?;
-        slf.coords_crs = crate::units::crs_of(coords)?;
-        boitata_core::units::same_length_unit(
-            (
-                "the variogram and search lengths",
-                slf.length_unit.as_deref(),
-            ),
-            ("samples", slf.coords_unit.as_deref()),
-        )
-        .map_err(invalid)?;
-        let (d, fitted) = data(
+        let s = &mut *slf;
+        let (d, fitted) = fit_continuous(
+            s.length_unit.as_deref(),
+            &mut s.unit,
+            &mut s.coords_unit,
+            &mut s.coords_crs,
             coords,
             values,
             weights,
@@ -1378,27 +1504,29 @@ impl Sgs {
             domains,
             domain_column,
             secondary,
-            Some(slf.classes),
-            &slf.search,
+            Some(s.classes),
+            &s.search,
         )?;
-        slf.correlation = match &d.secondary {
+        s.correlation = match &d.secondary {
             None => None,
-            Some(s) => {
+            Some(sec) => {
                 let scores = simulation::Transforms::fit(
                     &d.values,
                     d.weights.as_deref(),
                     d.domains.as_deref(),
-                    d.trend.as_deref().map(|t| (t, slf.classes)),
+                    d.trend.as_deref().map(|t| (t, s.classes)),
                 )
                 .map_err(err)?
                 .scores;
-                let w = d.weights.as_deref();
-                let fitted = simulation::Secondary::fit(s, w, &scores, correlation).map_err(err)?;
-                Some(fitted.correlation)
+                Some(
+                    simulation::Secondary::fit(sec, d.weights.as_deref(), &scores, correlation)
+                        .map_err(err)?
+                        .correlation,
+                )
             }
         };
-        slf.data = Some(d);
-        slf.domains = fitted;
+        s.data = Some(d);
+        s.domains = fitted;
         Ok(slf)
     }
 
@@ -1496,28 +1624,10 @@ impl Sgs {
         memory: Option<f64>,
         device: Option<&str>,
     ) -> PyResult<SimulationSummary> {
-        let dev = resolve_device(device)?;
-        let grade = self.unit.as_deref();
-        let cutoffs = cutoffs
-            .map(|c| crate::units::values(c, grade, "cutoffs"))
-            .transpose()?
-            .unwrap_or_default();
-        let grade_tonnage_cutoffs = grade_tonnage_cutoffs
-            .map(|c| crate::units::values(c, grade, "grade_tonnage_cutoffs"))
-            .transpose()?;
+        let (cutoffs, grade_tonnage_cutoffs) =
+            parse_cutoffs(self.unit.as_deref(), cutoffs, grade_tonnage_cutoffs)?;
         let d = self.data.as_ref().ok_or_else(not_fitted)?;
-        boitata_core::units::same_length_unit(
-            ("samples", self.coords_unit.as_deref()),
-            ("targets", crate::units::length_of(targets)?.as_deref()),
-        )
-        .map_err(invalid)?;
-        crate::units::check_crs(self.coords_crs.as_deref(), targets, ("samples", "targets"))?;
-        if !matches!(path, None | Some("shared" | "random")) {
-            return Err(invalid(format!(
-                "path must be 'shared' or 'random', got {:?}",
-                path.unwrap_or_default()
-            )));
-        }
+        check_target_units(self.coords_unit.as_deref(), self.coords_crs.as_deref(), targets)?;
         let lattice = leveled_lattice(targets, d.locs.iter().copied());
         let mut grid = match &lattice {
             Some(_) => None,
@@ -1539,15 +1649,7 @@ impl Sgs {
                 nodes.as_ref().is_some_and(|rows| rows.len() > 1),
             ),
         };
-        let lattice = match (path, unsupported) {
-            (Some("random"), _) | (None, Some(_)) => None,
-            (_, None) => lattice,
-            (_, Some(why)) => {
-                return Err(invalid(format!(
-                    "path='shared' does not support {why}; use path='random'"
-                )));
-            }
-        };
+        let lattice = select_lattice(path, lattice, unsupported)?;
         if grid.is_none() && (lattice.is_none() || blocks.is_some() || anisotropy.is_some()) {
             grid = Some(crate::estimation::leveled(targets, d.locs.iter().copied())?);
         }
@@ -1597,18 +1699,7 @@ impl Sgs {
                 !upscale.is_identity(),
             ),
         };
-        let use_gpu = match dev {
-            simulation::Device::Cpu => false,
-            simulation::Device::Gpu => {
-                if let Some(why) = gpu_why {
-                    return Err(invalid(format!(
-                        "device='gpu' does not yet support {why} for SGS; use device='cpu' or 'auto'"
-                    )));
-                }
-                true
-            }
-            simulation::Device::Auto => gpu_why.is_none() && simulation::gpu_available(),
-        };
+        let use_gpu = should_use_gpu(device, gpu_why, "SGS")?;
         if let Some(lattice) = lattice {
             let rows: Option<Vec<Vec<f64>>> = secondary.as_ref().map(|(fitted, rows)| {
                 rows.iter()
@@ -1626,8 +1717,8 @@ impl Sgs {
             };
             if use_gpu {
                 let gpu_mem = memory.map(|m| m as u64).unwrap_or(0);
-                return py
-                    .detach(|| {
+                return wrap_summary(
+                    py.detach(|| {
                         let collocated = rows.as_deref().map(|scores| simulation::Collocated {
                             scores,
                             correlation,
@@ -1646,16 +1737,11 @@ impl Sgs {
                             &options,
                             gpu_mem,
                         )
-                    })
-                    .map(|s| {
-                        SimulationSummary(
-                            s,
-                            upscale.labels.clone(),
-                            self.unit.clone(),
-                            tonnes.clone(),
-                        )
-                    })
-                    .map_err(err);
+                    }),
+                    &upscale,
+                    &self.unit,
+                    &tonnes,
+                );
             }
             let kept = options.keep.kept(n).len();
             let size = simulation::shared_batch(
@@ -1668,8 +1754,8 @@ impl Sgs {
             )
             .map_err(err)?;
             let batch = batch.map_or(size, |b| b.max(1));
-            return py
-                .detach(|| {
+            return wrap_summary(
+                py.detach(|| {
                     let collocated = rows.as_deref().map(|scores| simulation::Collocated {
                         scores,
                         correlation,
@@ -1695,11 +1781,11 @@ impl Sgs {
                         },
                         |b, i| upscale.of(b.realization(i)),
                     )
-                })
-                .map(|s| {
-                    SimulationSummary(s, upscale.labels.clone(), self.unit.clone(), tonnes.clone())
-                })
-                .map_err(err);
+                }),
+                &upscale,
+                &self.unit,
+                &tonnes,
+            );
         }
         let rows = upscale.len(grid.len());
         let in_flight = simulation::in_flight(
@@ -1709,46 +1795,49 @@ impl Sgs {
             n,
         )
         .map_err(err)?;
-        py.detach(|| {
-            simulation::continuous_bounded(n, &options, in_flight, |k| {
-                let params = SgsParams {
-                    search: search.clone(),
-                    seed: boitata_core::rng::realization_seed(seed, k as u64),
-                };
-                let domains = d.domains.as_deref().zip(of_realization(&nodes, k));
-                match &secondary {
-                    None => simulation::sgs_in(
-                        &d.locs,
-                        &d.values,
-                        d.weights.as_deref(),
-                        d.holes.as_deref(),
-                        domains,
-                        trend,
-                        &grid,
-                        &self.variogram,
-                        &params,
-                        local.as_ref(),
-                    ),
-                    Some((fitted, rows)) => simulation::cosgs(
-                        &d.locs,
-                        &d.values,
-                        d.weights.as_deref(),
-                        d.holes.as_deref(),
-                        domains,
-                        trend,
-                        &grid,
-                        &self.variogram,
-                        &params,
-                        local.as_ref(),
-                        fitted,
-                        &rows[k % rows.len()],
-                    ),
-                }
-                .and_then(|r| upscale.of(r.values))
-            })
-        })
-        .map(|s| SimulationSummary(s, upscale.labels.clone(), self.unit.clone(), tonnes.clone()))
-        .map_err(err)
+        wrap_summary(
+            py.detach(|| {
+                simulation::continuous_bounded(n, &options, in_flight, |k| {
+                    let params = SgsParams {
+                        search: search.clone(),
+                        seed: boitata_core::rng::realization_seed(seed, k as u64),
+                    };
+                    let domains = d.domains.as_deref().zip(of_realization(&nodes, k));
+                    match &secondary {
+                        None => simulation::sgs_in(
+                            &d.locs,
+                            &d.values,
+                            d.weights.as_deref(),
+                            d.holes.as_deref(),
+                            domains,
+                            trend,
+                            &grid,
+                            &self.variogram,
+                            &params,
+                            local.as_ref(),
+                        ),
+                        Some((fitted, rows)) => simulation::cosgs(
+                            &d.locs,
+                            &d.values,
+                            d.weights.as_deref(),
+                            d.holes.as_deref(),
+                            domains,
+                            trend,
+                            &grid,
+                            &self.variogram,
+                            &params,
+                            local.as_ref(),
+                            fitted,
+                            &rows[k % rows.len()],
+                        ),
+                    }
+                    .and_then(|r| upscale.of(r.values))
+                })
+            }),
+            &upscale,
+            &self.unit,
+            &tonnes,
+        )
     }
 }
 }
@@ -1884,35 +1973,17 @@ impl Dss {
         domains: Option<&Bound<PyAny>>,
         domain_column: Option<&str>,
     ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-        let d = self.data.as_ref().ok_or_else(not_fitted)?;
-        let grid = crate::estimation::leveled(targets, d.locs.iter().copied())?;
-        let domains = domain_arg(targets, domains, domain_column)?;
-        let nodes = node_domains(
+        passes_common(
+            py,
+            self.data.as_ref(),
             self.domains.as_deref(),
-            domains.as_ref(),
-            grid.len(),
-            "passes",
-        )?;
-        let search = resolved(&self.search, self.domains.as_deref())?;
-        let local = anisotropy.map(|a| a.at_targets(&grid));
-        let passes = py
-            .detach(|| {
-                simulation::sgs_passes(
-                    &d.locs,
-                    &d.values,
-                    d.holes.as_deref(),
-                    zoned(d, &nodes),
-                    &grid,
-                    &self.variogram,
-                    &search,
-                    local.as_ref(),
-                )
-            })
-            .map_err(err)?;
-        let passes = passes
-            .into_iter()
-            .map(|p| p.map_or(f64::NAN, |p| (p + 1) as f64));
-        Ok(array1(py, passes.collect()))
+            &self.search,
+            &self.variogram,
+            targets,
+            anisotropy,
+            domains,
+            domain_column,
+        )
     }
 
     /// Takes the conditioning data. Samples sharing a location keep the
@@ -1978,18 +2049,12 @@ impl Dss {
         if correlation.is_some() && secondary.is_none() {
             return Err(invalid("correlation needs secondary"));
         }
-        slf.unit = crate::units::of(values, Some(coords))?;
-        slf.coords_unit = crate::units::length_of(coords)?;
-        slf.coords_crs = crate::units::crs_of(coords)?;
-        boitata_core::units::same_length_unit(
-            (
-                "the variogram and search lengths",
-                slf.length_unit.as_deref(),
-            ),
-            ("samples", slf.coords_unit.as_deref()),
-        )
-        .map_err(invalid)?;
-        let (d, fitted) = data(
+        let s = &mut *slf;
+        let (d, fitted) = fit_continuous(
+            s.length_unit.as_deref(),
+            &mut s.unit,
+            &mut s.coords_unit,
+            &mut s.coords_crs,
             coords,
             values,
             weights,
@@ -1999,11 +2064,11 @@ impl Dss {
             domain_column,
             secondary,
             None,
-            &slf.search,
+            &s.search,
         )?;
-        slf.correlation = match &d.secondary {
+        s.correlation = match &d.secondary {
             None => None,
-            Some(s) => {
+            Some(sec) => {
                 let dss = simulation::Dss::new(
                     &d.locs,
                     &d.values,
@@ -2011,14 +2076,14 @@ impl Dss {
                     d.holes.as_deref(),
                     d.domains.as_deref(),
                     d.trend.as_deref(),
-                    &slf.variogram,
+                    &s.variogram,
                 )
                 .map_err(err)?;
-                Some(dss.secondary(s, correlation).map_err(err)?.correlation)
+                Some(dss.secondary(sec, correlation).map_err(err)?.correlation)
             }
         };
-        slf.data = Some(d);
-        slf.domains = fitted;
+        s.data = Some(d);
+        s.domains = fitted;
         Ok(slf)
     }
 
@@ -2128,22 +2193,10 @@ impl Dss {
         memory: Option<f64>,
         device: Option<&str>,
     ) -> PyResult<SimulationSummary> {
-        let dev = resolve_device(device)?;
-        let grade = self.unit.as_deref();
-        let cutoffs = cutoffs
-            .map(|c| crate::units::values(c, grade, "cutoffs"))
-            .transpose()?
-            .unwrap_or_default();
-        let grade_tonnage_cutoffs = grade_tonnage_cutoffs
-            .map(|c| crate::units::values(c, grade, "grade_tonnage_cutoffs"))
-            .transpose()?;
+        let (cutoffs, grade_tonnage_cutoffs) =
+            parse_cutoffs(self.unit.as_deref(), cutoffs, grade_tonnage_cutoffs)?;
         let d = self.data.as_ref().ok_or_else(not_fitted)?;
-        boitata_core::units::same_length_unit(
-            ("samples", self.coords_unit.as_deref()),
-            ("targets", crate::units::length_of(targets)?.as_deref()),
-        )
-        .map_err(invalid)?;
-        crate::units::check_crs(self.coords_crs.as_deref(), targets, ("samples", "targets"))?;
+        check_target_units(self.coords_unit.as_deref(), self.coords_crs.as_deref(), targets)?;
         let grid = crate::estimation::leveled(targets, d.locs.iter().copied())?;
         let fitted = self.domains.as_deref();
         let domains = domain_arg(targets, domains, domain_column)?;
@@ -2200,20 +2253,7 @@ impl Dss {
             _ if d.trend.is_some() => Some("a trend"),
             _ => simulation::shared_unsupported(&search, false),
         };
-        let lattice = match (path, unsupported) {
-            (Some("random"), _) | (None, Some(_)) => None,
-            (None | Some("shared"), None) => lattice,
-            (Some("shared"), Some(why)) => {
-                return Err(invalid(format!(
-                    "path='shared' does not support {why}; use path='random'"
-                )));
-            }
-            (Some(other), _) => {
-                return Err(invalid(format!(
-                    "path must be 'shared' or 'random', got {other:?}"
-                )));
-            }
-        };
+        let lattice = select_lattice(path, lattice, unsupported)?;
         let rows = upscale.len(grid.len());
         let gpu_mem = memory.map(|m| m as u64).unwrap_or(0);
         let budget = memory_budget(py, memory)?;
@@ -2229,18 +2269,7 @@ impl Dss {
                 !upscale.is_identity(),
             ),
         };
-        let use_gpu = match dev {
-            simulation::Device::Cpu => false,
-            simulation::Device::Gpu => {
-                if let Some(why) = gpu_why {
-                    return Err(invalid(format!(
-                        "device='gpu' does not yet support {why} for DSS; use device='cpu' or 'auto'"
-                    )));
-                }
-                true
-            }
-            simulation::Device::Auto => gpu_why.is_none() && simulation::gpu_available(),
-        };
+        let use_gpu = should_use_gpu(device, gpu_why, "DSS")?;
         let summary = if let Some(lattice) = lattice {
             let shared = simulation::SharedSgs {
                 lattice: &lattice,
@@ -2505,18 +2534,12 @@ impl TurningBands {
         domains: Option<&Bound<PyAny>>,
         domain_column: Option<&str>,
     ) -> PyResult<PyRefMut<'py, Self>> {
-        slf.unit = crate::units::of(values, Some(coords))?;
-        slf.coords_unit = crate::units::length_of(coords)?;
-        slf.coords_crs = crate::units::crs_of(coords)?;
-        boitata_core::units::same_length_unit(
-            (
-                "the variogram and search lengths",
-                slf.length_unit.as_deref(),
-            ),
-            ("samples", slf.coords_unit.as_deref()),
-        )
-        .map_err(invalid)?;
-        let (d, fitted) = data(
+        let s = &mut *slf;
+        let (d, fitted) = fit_continuous(
+            s.length_unit.as_deref(),
+            &mut s.unit,
+            &mut s.coords_unit,
+            &mut s.coords_crs,
             coords,
             values,
             weights,
@@ -2525,11 +2548,11 @@ impl TurningBands {
             domains,
             domain_column,
             None,
-            Some(slf.classes),
-            slf.search.as_slice(),
+            Some(s.classes),
+            s.search.as_slice(),
         )?;
-        slf.data = Some(d);
-        slf.domains = fitted;
+        s.data = Some(d);
+        s.domains = fitted;
         Ok(slf)
     }
 
@@ -2574,28 +2597,16 @@ impl TurningBands {
         memory: Option<f64>,
         device: Option<&str>,
     ) -> PyResult<SimulationSummary> {
-        let dev = resolve_device(device)?;
         if anisotropy.is_some() {
             return Err(invalid(
                 "turning bands assume one stationary covariance and cannot follow a \
                  local anisotropy; simulate with SGS or DSS, which take `anisotropy`",
             ));
         }
-        let grade = self.unit.as_deref();
-        let cutoffs = cutoffs
-            .map(|c| crate::units::values(c, grade, "cutoffs"))
-            .transpose()?
-            .unwrap_or_default();
-        let grade_tonnage_cutoffs = grade_tonnage_cutoffs
-            .map(|c| crate::units::values(c, grade, "grade_tonnage_cutoffs"))
-            .transpose()?;
+        let (cutoffs, grade_tonnage_cutoffs) =
+            parse_cutoffs(self.unit.as_deref(), cutoffs, grade_tonnage_cutoffs)?;
         let d = self.data.as_ref().ok_or_else(not_fitted)?;
-        boitata_core::units::same_length_unit(
-            ("samples", self.coords_unit.as_deref()),
-            ("targets", crate::units::length_of(targets)?.as_deref()),
-        )
-        .map_err(invalid)?;
-        crate::units::check_crs(self.coords_crs.as_deref(), targets, ("samples", "targets"))?;
+        check_target_units(self.coords_unit.as_deref(), self.coords_crs.as_deref(), targets)?;
         let grid = crate::estimation::leveled(targets, d.locs.iter().copied())?;
         let fitted = self.domains.as_deref();
         let domains = domain_arg(targets, domains, domain_column)?;
@@ -2632,18 +2643,7 @@ impl TurningBands {
             varying_domains,
             !upscale.is_identity(),
         );
-        let use_gpu = match dev {
-            simulation::Device::Cpu => false,
-            simulation::Device::Gpu => {
-                if let Some(why) = gpu_why {
-                    return Err(invalid(format!(
-                        "device='gpu' does not yet support {why} for TurningBands; use device='cpu' or 'auto'"
-                    )));
-                }
-                true
-            }
-            simulation::Device::Auto => gpu_why.is_none() && simulation::gpu_available(),
-        };
+        let use_gpu = should_use_gpu(device, gpu_why, "TurningBands")?;
         if use_gpu {
             let target_domains = nodes
                 .as_ref()
@@ -3027,7 +3027,6 @@ impl Sis {
         memory: Option<f64>,
         device: Option<&str>,
     ) -> PyResult<CategoricalSummary> {
-        let dev = resolve_device(device)?;
         let (locs, cats) = self.data.as_ref().ok_or_else(not_fitted)?;
         let half = clean.map(clean_window).transpose()?;
         let lattice = leveled_lattice(targets, locs.iter().copied());
@@ -3045,20 +3044,7 @@ impl Sis {
             Some(_) if anisotropy.is_some() => Some("a local anisotropy"),
             Some(_) => simulation::shared_unsupported(std::slice::from_ref(&self.search), false),
         };
-        let lattice = match (path, unsupported) {
-            (Some("random"), _) | (None, Some(_)) => None,
-            (None | Some("shared"), None) => lattice,
-            (Some("shared"), Some(why)) => {
-                return Err(invalid(format!(
-                    "path='shared' does not support {why}; use path='random'"
-                )));
-            }
-            (Some(other), _) => {
-                return Err(invalid(format!(
-                    "path must be 'shared' or 'random', got {other:?}"
-                )));
-            }
-        };
+        let lattice = select_lattice(path, lattice, unsupported)?;
         let grid = crate::estimation::leveled(targets, locs.iter().copied())?;
         let k = self.variograms.len();
         let at_grid = match (&self.local, proportions) {
@@ -3107,18 +3093,7 @@ impl Sis {
                 cleaning.is_some(),
             ),
         };
-        let use_gpu = match dev {
-            simulation::Device::Cpu => false,
-            simulation::Device::Gpu => {
-                if let Some(why) = gpu_why {
-                    return Err(invalid(format!(
-                        "device='gpu' does not yet support {why} for SIS; use device='cpu' or 'auto'"
-                    )));
-                }
-                true
-            }
-            simulation::Device::Auto => gpu_why.is_none() && simulation::gpu_available(),
-        };
+        let use_gpu = should_use_gpu(device, gpu_why, "SIS")?;
         if let Some(lattice) = lattice {
             let shared = simulation::SharedSgs {
                 lattice: &lattice,
@@ -3544,7 +3519,6 @@ impl Plurigaussian {
         memory: Option<f64>,
         device: Option<&str>,
     ) -> PyResult<CategoricalSummary> {
-        let dev = resolve_device(device)?;
         let (locs, facies) = self.data.as_ref().ok_or_else(not_fitted)?;
         let grid = crate::estimation::leveled(targets, locs.iter().copied())?;
         let local = match (&self.local, proportions) {
@@ -3569,18 +3543,7 @@ impl Plurigaussian {
             local.is_some(),
             support.is_some(),
         );
-        let use_gpu = match dev {
-            simulation::Device::Cpu => false,
-            simulation::Device::Gpu => {
-                if let Some(why) = gpu_why {
-                    return Err(invalid(format!(
-                        "device='gpu' does not yet support {why} for Plurigaussian; use device='cpu' or 'auto'"
-                    )));
-                }
-                true
-            }
-            simulation::Device::Auto => gpu_why.is_none() && simulation::gpu_available(),
-        };
+        let use_gpu = should_use_gpu(device, gpu_why, "Plurigaussian")?;
         if use_gpu {
             let gpu_mem = gpu_memory_budget(memory)?;
             let params = PgsParams {
@@ -4283,58 +4246,27 @@ fn categories_from(found: &Found, k: usize) -> PyResult<(Vec<Point>, Vec<usize>)
     Ok((locs, categories))
 }
 
-impl Tabular for Sgs {
-    fn rows(&self) -> Option<usize> {
-        self.data.as_ref().map(|d| d.values.len())
-    }
-
-    fn columns(&self) -> Option<Columns> {
-        self.data.as_ref().map(data_columns)
-    }
-
-    fn restore(&mut self, columns: Found) -> PyResult<()> {
-        self.data = Some(data_from(
-            &columns,
-            Some(self.classes),
-            self.domains.as_deref(),
-        )?);
-        Ok(())
-    }
+macro_rules! impl_data_tabular {
+    ($ty:ty, $classes:expr) => {
+        impl Tabular for $ty {
+            fn rows(&self) -> Option<usize> {
+                self.data.as_ref().map(|d| d.values.len())
+            }
+            fn columns(&self) -> Option<Columns> {
+                self.data.as_ref().map(data_columns)
+            }
+            fn restore(&mut self, columns: Found) -> PyResult<()> {
+                let classes: fn(&Self) -> Option<usize> = $classes;
+                self.data = Some(data_from(&columns, classes(self), self.domains.as_deref())?);
+                Ok(())
+            }
+        }
+    };
 }
 
-impl Tabular for Dss {
-    fn rows(&self) -> Option<usize> {
-        self.data.as_ref().map(|d| d.values.len())
-    }
-
-    fn columns(&self) -> Option<Columns> {
-        self.data.as_ref().map(data_columns)
-    }
-
-    fn restore(&mut self, columns: Found) -> PyResult<()> {
-        self.data = Some(data_from(&columns, None, self.domains.as_deref())?);
-        Ok(())
-    }
-}
-
-impl Tabular for TurningBands {
-    fn rows(&self) -> Option<usize> {
-        self.data.as_ref().map(|d| d.values.len())
-    }
-
-    fn columns(&self) -> Option<Columns> {
-        self.data.as_ref().map(data_columns)
-    }
-
-    fn restore(&mut self, columns: Found) -> PyResult<()> {
-        self.data = Some(data_from(
-            &columns,
-            Some(self.classes),
-            self.domains.as_deref(),
-        )?);
-        Ok(())
-    }
-}
+impl_data_tabular!(Sgs, |s| Some(s.classes));
+impl_data_tabular!(Dss, |_| None);
+impl_data_tabular!(TurningBands, |s| Some(s.classes));
 
 impl Tabular for Sis {
     fn rows(&self) -> Option<usize> {
@@ -4408,23 +4340,13 @@ struct ContinuousMeta {
     realization_above: Vec<Vec<f64>>,
     kept: Vec<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    grade_tonnage: Option<TonnageMeta>,
+    grade_tonnage: Option<simulation::post::RealizedTonnage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     groups: Option<Vec<args::Label>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     unit: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tonnes: Option<String>,
-}
-
-/// [`simulation::post::RealizedTonnage`] in the file metadata.
-#[derive(Serialize, Deserialize)]
-struct TonnageMeta {
-    cutoffs: Vec<f64>,
-    groups: Vec<Option<u32>>,
-    names: Vec<String>,
-    tonnage: Vec<Vec<Vec<f64>>>,
-    metal: Vec<Vec<Vec<f64>>>,
 }
 
 impl Serialize for SimulationSummary {
@@ -4438,13 +4360,7 @@ impl Serialize for SimulationSummary {
             realization_mean: c.realization_mean.clone(),
             realization_above: c.realization_above.clone(),
             kept: c.kept.clone(),
-            grade_tonnage: c.grade_tonnage.as_ref().map(|t| TonnageMeta {
-                cutoffs: t.cutoffs.clone(),
-                groups: t.groups.clone(),
-                names: t.names.clone(),
-                tonnage: t.tonnage.clone(),
-                metal: t.metal.clone(),
-            }),
+            grade_tonnage: c.grade_tonnage.clone(),
             groups: self.1.clone(),
             unit: self.2.clone(),
             tonnes: self.3.clone(),
@@ -4480,13 +4396,7 @@ impl<'de> Deserialize<'de> for SimulationSummary {
                 realization_above: m.realization_above,
                 kept: m.kept,
                 realizations: vec![],
-                grade_tonnage: m.grade_tonnage.map(|t| simulation::post::RealizedTonnage {
-                    cutoffs: t.cutoffs,
-                    groups: t.groups,
-                    names: t.names,
-                    tonnage: t.tonnage,
-                    metal: t.metal,
-                }),
+                grade_tonnage: m.grade_tonnage,
             },
             m.groups,
             m.unit,
@@ -5137,7 +5047,6 @@ impl MultivariateSimulation {
         memory: Option<f64>,
         device: Option<&str>,
     ) -> PyResult<Vec<SimulationSummary>> {
-        let dev = resolve_device(device)?;
         let f = self.fitted.as_ref().ok_or_else(not_fitted)?;
         let grid = crate::estimation::leveled(targets, f.locs.iter().copied())?;
         let supplied = trend_columns(Some(targets), trend, grid.len(), self.factors.len())?;
@@ -5185,18 +5094,7 @@ impl MultivariateSimulation {
             trend_at.is_some(),
             f.imputed.is_some(),
         );
-        let use_gpu = match dev {
-            simulation::Device::Cpu => false,
-            simulation::Device::Gpu => {
-                if let Some(why) = gpu_why {
-                    return Err(invalid(format!(
-                        "device='gpu' does not yet support {why} for MultivariateSimulation; use device='cpu' or 'auto'"
-                    )));
-                }
-                true
-            }
-            simulation::Device::Auto => gpu_why.is_none() && simulation::gpu_available(),
-        };
+        let use_gpu = should_use_gpu(device, gpu_why, "MultivariateSimulation")?;
         if use_gpu {
             let gpu_mem = gpu_memory_budget(memory)?;
             let specs: Vec<(&CoreVariogram, &TurningBandsParams)> = self
@@ -5438,13 +5336,6 @@ impl MultivariateSimulation {
         )
     }
 }
-}
-
-fn resolve_device(device: Option<&str>) -> PyResult<simulation::Device> {
-    match device {
-        Some(name) => simulation::Device::parse(name).map_err(|e| invalid(e.to_string())),
-        None => Ok(simulation::default_device()),
-    }
 }
 
 /// Whether a usable GPU compute adapter is available.
@@ -6002,19 +5893,7 @@ impl Snesim {
             .as_ref()
             .zip(codes.as_ref())
             .map(|((l, _), c)| (&l[..], &c[..]));
-        let gpu_why = self.core.gpu_unsupported();
-        let use_gpu = match dev {
-            simulation::Device::Cpu => false,
-            simulation::Device::Gpu => {
-                if let Some(why) = gpu_why {
-                    return Err(invalid(format!(
-                        "device='gpu' does not yet support {why} for SNESIM; use device='cpu' or 'auto'"
-                    )));
-                }
-                true
-            }
-            simulation::Device::Auto => gpu_why.is_none() && simulation::gpu_available(),
-        };
+        let use_gpu = should_use_gpu(device, self.core.gpu_unsupported(), "SNESIM")?;
         if use_gpu {
             let summary = py
                 .detach(|| {

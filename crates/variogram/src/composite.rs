@@ -124,14 +124,22 @@ impl Variogram {
     /// a block, the nugget left out as in [`Variogram::block_cov_points`]. A
     /// single point is point support, where `C̄(V, V) = C(0)` nugget included.
     pub fn block_mean_cov(&self, pts: &[(f64, f64, f64)]) -> f64 {
-        if pts.len() == 1 {
+        let m = pts.len();
+        if m == 0 {
+            return f64::NAN;
+        }
+        if m == 1 {
             return self.total_sill();
         }
-        let total: f64 = pts
-            .iter()
-            .map(|p| pts.iter().map(|q| self.block_cov_points(p, q)).sum::<f64>())
-            .sum();
-        total / (pts.len() * pts.len()) as f64
+        let diag = self.total_sill() - self.nugget;
+        let mut off_diag = 0.0;
+        for i in 1..m {
+            let p = &pts[i];
+            for q in &pts[..i] {
+                off_diag += self.block_cov_points(p, q);
+            }
+        }
+        (m as f64 * diag + 2.0 * off_diag) / (m * m) as f64
     }
 
     /// `dγ/dh` at scalar lag `h`, summed over the structures.

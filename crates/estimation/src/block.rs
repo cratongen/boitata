@@ -139,9 +139,19 @@ pub fn block_krige_points(
         ));
     }
     crate::krige::check_simple(kind, vg)?;
-    if let Some(c) = Clusters::find(samples, vg) {
-        let e = block_krige_points(kind, pts, &c.merge(samples), vg)?;
-        return Ok(c.spread(e, |w| crate::krige::value(kind, w, samples)));
+    match crate::kernel::block_krige_checked(kind, pts, samples, vg) {
+        crate::kernel::FastOutcome::Solved(r) => return r,
+        crate::kernel::FastOutcome::HasCoincident => {
+            let c = Clusters::find(samples, vg).expect("coincident pair detected");
+            let e = block_krige_points(kind, pts, &c.merge(samples), vg)?;
+            return Ok(c.spread(e, |w| crate::krige::value(kind, w, samples)));
+        }
+        crate::kernel::FastOutcome::Fallback => {
+            if let Some(c) = Clusters::find(samples, vg) {
+                let e = block_krige_points(kind, pts, &c.merge(samples), vg)?;
+                return Ok(c.spread(e, |w| crate::krige::value(kind, w, samples)));
+            }
+        }
     }
     let ordinary = !matches!(kind, Kind::Simple { .. });
     let dim = if ordinary { n + 1 } else { n };

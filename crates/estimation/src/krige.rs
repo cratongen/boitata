@@ -86,12 +86,21 @@ pub fn krige(
     samples: &[Sample],
     vg: &Variogram,
 ) -> Result<Estimate> {
-    if let Some(c) = Clusters::find(samples, vg) {
-        let e = krige(kind, target, &c.merge(samples), vg)?;
-        return Ok(c.spread(e, |w| value(kind, w, samples)));
+    match crate::kernel::krige_checked(kind, target, samples, vg) {
+        crate::kernel::FastOutcome::Solved(r) => r,
+        crate::kernel::FastOutcome::HasCoincident => {
+            let c = Clusters::find(samples, vg).expect("coincident pair detected");
+            let e = krige(kind, target, &c.merge(samples), vg)?;
+            Ok(c.spread(e, |w| value(kind, w, samples)))
+        }
+        crate::kernel::FastOutcome::Fallback => {
+            if let Some(c) = Clusters::find(samples, vg) {
+                let e = krige(kind, target, &c.merge(samples), vg)?;
+                return Ok(c.spread(e, |w| value(kind, w, samples)));
+            }
+            krige_lu(kind, target, samples, vg)
+        }
     }
-    crate::kernel::krige(kind, target, samples, vg)
-        .unwrap_or_else(|| krige_lu(kind, target, samples, vg))
 }
 
 /// The estimate of `kind` from `weights` on `samples`.

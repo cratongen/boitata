@@ -487,36 +487,45 @@ impl Bands {
     /// As [`Bands::field`] on the calling thread, structure by structure and
     /// band by band over the points; each point sums its bands in order.
     fn field_serial(&self, points: &[(f64, f64, f64)]) -> Vec<f64> {
-        let q: Vec<Vector3<f64>> = points
-            .iter()
-            .map(|p| self.to_isotropic * Vector3::new(p.0, p.1, p.2))
-            .collect();
-        let mut sum = vec![0.0; points.len()];
-        for (step, weight, values) in &self.grids {
-            let mut part = vec![0.0; points.len()];
+        let n = points.len();
+        let mut qx = Vec::with_capacity(n);
+        let mut qy = Vec::with_capacity(n);
+        let mut qz = Vec::with_capacity(n);
+        for p in points {
+            let v = self.to_isotropic * Vector3::new(p.0, p.1, p.2);
+            qx.push(v.x);
+            qy.push(v.y);
+            qz.push(v.z);
+        }
+        let mut sum = vec![0.0; n];
+        let mut part = vec![0.0; n];
+        for &(step, weight, ref values) in &self.grids {
+            part.fill(0.0);
             for ((dir, &tmin), band) in self.directions.iter().zip(&self.origins).zip(values) {
-                for (s, q) in part.iter_mut().zip(&q) {
-                    let x = ((q.dot(dir) - tmin) / step).max(0.0);
-                    let i0 = (x.floor() as usize).min(band.len() - 2);
+                let (dx, dy, dz) = (dir.x, dir.y, dir.z);
+                let max_i0 = band.len() - 2;
+                for i in 0..n {
+                    let x = ((qx[i] * dx + qy[i] * dy + qz[i] * dz - tmin) / step).max(0.0);
+                    let i0 = (x as usize).min(max_i0);
                     let frac = x - i0 as f64;
-                    *s += band[i0] * (1.0 - frac) + band[i0 + 1] * frac;
+                    part[i] += band[i0] * (1.0 - frac) + band[i0 + 1] * frac;
                 }
             }
-            for (s, p) in sum.iter_mut().zip(part) {
+            for (s, &p) in sum.iter_mut().zip(&part) {
                 *s += weight * p;
             }
         }
         let inv = 1.0 / (self.directions.len() as f64).sqrt();
-        sum.iter()
-            .zip(points)
-            .map(|(s, p)| {
-                if self.nugget > 0.0 {
-                    s * inv * (1.0 - self.nugget).sqrt() + white(self.key, p) * self.nugget.sqrt()
-                } else {
-                    s * inv
-                }
-            })
-            .collect()
+        if self.nugget > 0.0 {
+            let one_minus_nug = (1.0 - self.nugget).sqrt();
+            let nug_scale = self.nugget.sqrt();
+            sum.iter()
+                .zip(points)
+                .map(|(s, p)| s * inv * one_minus_nug + white(self.key, p) * nug_scale)
+                .collect()
+        } else {
+            sum.iter().map(|s| s * inv).collect()
+        }
     }
 
     #[cfg(test)]

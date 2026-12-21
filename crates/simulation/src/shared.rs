@@ -241,12 +241,18 @@ pub(crate) fn neighbors(ctx: &Context, node: usize) -> Vec<(f64, bool, u32)> {
         .collect();
     match &aniso {
         None => {
+            let ijk = ctx.lattice.geometry().ijk(ctx.lattice.cell(node));
+            let d_cut = if near.len() >= max {
+                near.iter().map(|x| x.0).fold(0.0, f64::max)
+            } else {
+                f64::INFINITY
+            };
             let mut taken = 0;
             for &(delta, d) in ctx.templates[pass].offsets() {
-                if taken == max {
+                if taken == max || d > d_cut {
                     break;
                 }
-                let Some(m) = ctx.lattice.shifted(node, delta) else {
+                let Some(m) = ctx.lattice.shifted_from(ijk, delta) else {
                     continue;
                 };
                 if ctx.rank[m] >= own || ctx.node_domains.is_some_and(|nd| Some(nd[m]) != domain) {
@@ -328,6 +334,7 @@ fn earlier_local(
         return vec![];
     }
     let target = ctx.lattice.location(node);
+    let ijk = ctx.lattice.geometry().ijk(ctx.lattice.cell(node));
     let radius = ctx.search[pass].radius;
     let major = aniso.angles.major;
     let slack = 1.0 + 1e-8;
@@ -342,7 +349,7 @@ fn earlier_local(
                 break;
             }
         }
-        let Some(m) = ctx.lattice.shifted(node, delta) else {
+        let Some(m) = ctx.lattice.shifted_from(ijk, delta) else {
             continue;
         };
         if ctx.rank[m] >= own || ctx.node_domains.is_some_and(|nd| Some(nd[m]) != domain) {
@@ -516,17 +523,20 @@ pub fn sgs_shared<'a>(
     for &(m, k) in &on_datum {
         scores[m * batch..(m + 1) * batch].fill(transforms.scores[k] as f32);
     }
+    let mut wave_buf = Vec::new();
     for chunk in path.chunks(CHUNK) {
         let plans: Vec<Plan> = chunk
             .par_iter()
             .map(|&m| plan(&ctx, m as usize))
             .collect::<Result<_>>()?;
         for wave in waves(chunk, &ctx.rank, |t| plans[t].nodes.iter().map(|&(m, _)| m)) {
-            let drawn: Vec<Vec<f32>> = wave
-                .par_iter()
-                .map(|&t| {
+            wave_buf.resize(wave.len() * batch, 0.0f32);
+            wave_buf
+                .par_chunks_exact_mut(batch)
+                .zip(wave.par_iter())
+                .for_each(|(out, &t)| {
                     let m = chunk[t] as usize;
-                    draw(
+                    draw_into(
                         &plans[t],
                         m,
                         &scores,
@@ -534,12 +544,13 @@ pub fn sgs_shared<'a>(
                         realizations.start,
                         collocated,
                         sill,
-                    )
-                })
-                .collect();
-            for (&t, v) in wave.iter().zip(drawn) {
+                        out,
+                    );
+                });
+            for (idx, &t) in wave.iter().enumerate() {
                 let m = chunk[t] as usize;
-                scores[m * batch..(m + 1) * batch].copy_from_slice(&v);
+                scores[m * batch..(m + 1) * batch]
+                    .copy_from_slice(&wave_buf[idx * batch..(idx + 1) * batch]);
             }
         }
     }
@@ -580,8 +591,9 @@ pub(crate) fn waves<I: IntoIterator<Item = u32>>(
     out
 }
 
-/// The scores of `node` in every realization of the batch.
-fn draw(
+/// The scores of `node` in every realization of the batch, written into `out`.
+#[allow(clippy::too_many_arguments)]
+fn draw_into(
     plan: &Plan,
     node: usize,
     scores: &[f32],
@@ -589,33 +601,49 @@ fn draw(
     start: usize,
     collocated: Option<&Collocated>,
     sill: f64,
-) -> Vec<f32> {
+    out: &mut [f32],
+) {
     let batch = keys.len();
-    keys.iter()
-        .enumerate()
-        .map(|(b, &key)| {
-            let mean = plan.constant
-                + plan
-                    .nodes
-                    .iter()
-                    .map(|&(m, w)| w * scores[m as usize * batch + b] as f64)
-                    .sum::<f64>();
-            let (mean, variance) = match collocated {
-                Some(c) => {
-                    let row = &c.scores[(start + b) % c.scores.len()];
-                    estimation::markov_collocated(
-                        mean,
-                        plan.variance,
-                        sill,
-                        c.correlation,
-                        row[node],
-                    )
-                }
-                None => (mean, plan.variance),
-            };
-            (mean + variance.sqrt() * gaussian(realization_seed(key, node as u64))) as f32
-        })
-        .collect()
+    let mut stack_acc = [0.0f64; 64];
+    let mut heap_acc = Vec::new();
+    let acc: &mut [f64] = if batch <= 64 {
+        &mut stack_acc[..batch]
+    } else {
+        heap_acc.resize(batch, 0.0);
+        &mut heap_acc
+    };
+    // Outer loop over neighbor nodes preserves exact summation order per realization
+    // while streaming each neighbor's contiguous batch slice from cache.
+    for &(m, w) in &plan.nodes {
+        let row = &scores[m as usize * batch..(m as usize + 1) * batch];
+        for (a, &s) in acc.iter_mut().zip(row) {
+            *a += w * s as f64;
+        }
+    }
+    match collocated {
+        Some(c) => {
+            for b in 0..batch {
+                let mean = plan.constant + acc[b];
+                let row = &c.scores[(start + b) % c.scores.len()];
+                let (mean, variance) = estimation::markov_collocated(
+                    mean,
+                    plan.variance,
+                    sill,
+                    c.correlation,
+                    row[node],
+                );
+                out[b] = (mean + variance.sqrt() * gaussian(realization_seed(keys[b], node as u64)))
+                    as f32;
+            }
+        }
+        None => {
+            let sd = plan.variance.sqrt();
+            for b in 0..batch {
+                let mean = plan.constant + acc[b];
+                out[b] = (mean + sd * gaussian(realization_seed(keys[b], node as u64))) as f32;
+            }
+        }
+    }
 }
 
 /// Why a shared path cannot simulate these inputs, if it cannot: the first

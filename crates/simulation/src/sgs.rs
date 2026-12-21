@@ -601,14 +601,26 @@ pub(crate) fn sequential(
             };
             let reach = reach * (1.0 + 1e-9);
             let stale = match &aniso {
-                Some(_) => earlier.nodes.iter().any(|&j| d(&grid[j]) <= reach),
+                Some(a) => {
+                    let max_axis = a.angles.major.max(a.angles.semi).max(a.angles.minor);
+                    let euclid2 = (reach * max_axis).powi(2) * (1.0 + 1e-9);
+                    earlier.nodes.iter().any(|&j| {
+                        let p = grid[j];
+                        let dx = p.0 - target.0;
+                        let dy = p.1 - target.1;
+                        let dz = p.2 - target.2;
+                        dx * dx + dy * dy + dz * dz <= euclid2 && a.lag(&target, &p) <= reach
+                    })
+                }
                 None => {
+                    let reach2 = reach * reach;
                     let points = &earlier.points[passes[node]];
                     let q = points[earlier.nodes.len()];
                     points[..earlier.nodes.len()].iter().any(|p| {
-                        let d2 =
-                            (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2) + (q[2] - p[2]).powi(2);
-                        d2.sqrt() <= reach
+                        let dx = q[0] - p[0];
+                        let dy = q[1] - p[1];
+                        let dz = q[2] - p[2];
+                        dx * dx + dy * dy + dz * dz <= reach2
                     })
                 }
             };

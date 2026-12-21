@@ -99,7 +99,12 @@ impl Lattice {
 
     /// The node `delta` cells from `node`, when that cell is in the grid and a node.
     pub fn shifted(&self, node: usize, delta: [i32; 3]) -> Option<usize> {
-        let ijk = self.geometry.ijk(self.cell(node));
+        self.shifted_from(self.geometry.ijk(self.cell(node)), delta)
+    }
+
+    /// The node `delta` cells from cell coordinates `ijk`, when inside the grid and a node.
+    #[inline]
+    pub fn shifted_from(&self, ijk: [usize; 3], delta: [i32; 3]) -> Option<usize> {
         let mut to = [0usize; 3];
         for a in 0..3 {
             let c = ijk[a] as i64 + delta[a] as i64;

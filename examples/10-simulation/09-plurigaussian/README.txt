@@ -1,1 +1,0 @@
-## Plurigaussian simulation

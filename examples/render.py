@@ -1,11 +1,10 @@
-"""Runs each page's script (example_CC_NN.py: category and page numbers) cell by cell and writes its README.md.
+"""Run each example script (`example_NN.py`) cell by cell and write its README.md.
 
-The module docstring is the opening text. Cells start with `# %%` (code), `# %% [markdown]` (text written as `# `
-comments) or `# %% [hidden]` (run, not shown). Each code cell is shown collapsed, followed by what it printed and
-the figures it saved.
+The module docstring is the opening text. Cells start with `# %%` (code), `# %% [markdown]` (prose), or
+`# %% [hidden]` (executed, not shown).
 
-`render.py 03-exploratory-analysis/03-declustering` renders one page, no argument renders every page, and `--index`
-only writes examples/README.md from the scripts, without running them.
+`render.py workflows/01-quick-tour-and-io` renders one page, no argument renders every page, and `--index`
+rewrites `examples/README.md` from the scripts without running them.
 """
 
 import ast
@@ -74,11 +73,11 @@ def render(script: Path) -> str:
 
 
 def categories() -> list[Path]:
-    return sorted(p.parent for p in ROOT.glob("[0-9][0-9]-*/README.txt"))
+    return [ROOT / name for name in ("workflows", "case-studies") if (ROOT / name / "README.txt").is_file()]
 
 
 def scripts(category: Path) -> list[Path]:
-    return sorted(category.glob("*/example_*.py"))
+    return sorted([*category.glob("*/example_*.py"), *category.glob("*/case_*.py")])
 
 
 def dataset(name: str) -> str:
@@ -96,17 +95,12 @@ def summary(script: Path) -> tuple[str, str, str, str]:
         key=lambda n: (n.lineno, n.col_offset),
     ):
         if isinstance(node, ast.Call):
-            func = node.func
-            if (getattr(func, "attr", None) or getattr(func, "id", None)) == "fetch" and node.args:
-                path = node.args[0]
-                path = path.values[0] if isinstance(path, ast.JoinedStr) else path
-                datasets[dataset(path.value.split("/")[2])] = None
             continue
         base = node.value
         if isinstance(base, ast.Name) and base.id == "bt":
             covers[node.attr] = None
         elif isinstance(base, ast.Attribute) and isinstance(base.value, ast.Name) and base.value.id == "bt":
-            if base.attr == "datasets" and node.attr != "fetch":
+            if base.attr == "datasets":
                 datasets[dataset(node.attr)] = None
             elif base.attr in ("plot", "plot3d"):
                 covers[f"{base.attr}.{node.attr}"] = None
@@ -115,50 +109,37 @@ def summary(script: Path) -> tuple[str, str, str, str]:
     return title, ", ".join(datasets) or "Synthetic", covers, steps
 
 
-def broken_links() -> list[str]:
-    broken = []
-    for category in categories():
-        for script in scripts(category):
-            for target in LINK.findall(script.read_text(encoding="utf-8")):
-                if not (script.parent / target).parent.is_dir():
-                    broken.append(f"{script.relative_to(ROOT).as_posix()}: {target}")
-    return broken
-
-
 def index() -> str:
     lines = [
         "# Examples",
         "",
-        "Worked examples with the Python API on the synthetic datasets that `bt.datasets` generates on the call.",
+        "Curated workflow examples and end-to-end case studies built on deterministic `bt.datasets` generators.",
     ]
     for category in categories():
         heading = (category / "README.txt").read_text(encoding="utf-8").splitlines()[0].removeprefix("# ")
-        last = "Steps" if category.name.endswith("case-studies") else "Covers"
-        lines += ["", f"## {heading}", "", f"| # | Example | Dataset | {last} |", "|---|---|---|---|"]
+        last = "Steps" if category.name == "case-studies" else "Covers"
+        lines += ["", f"## {heading}", "", f"| # | Example | Dataset | {last} |", "| --- | --- | --- | --- |"]
         for script in scripts(category):
             title, datasets, covers, steps = summary(script)
             link = script.parent.relative_to(ROOT).as_posix()
             number = int(script.parent.name[:2])
             lines.append(
-                f"| {number} | [{title}]({link}/README.md) | {datasets} | {steps if last == 'Steps' else covers} |"
+                f"| {number} | [{title}]({link}/{script.name}) | {datasets} | {steps if last == 'Steps' else covers} |"
             )
     lines += [
         "",
-        "Each page alternates text, collapsed Python and its results. `mise run examples` reruns every script",
-        "and rewrites the pages; `bt.datasets` downloads the data once and caches it. `render.py --index` writes this file.",
+        "Run `mise run examples` to execute every script and refresh figures, or `mise run docs-build` to build the full MkDocs gallery.",
     ]
     return "\n".join(lines) + "\n"
 
 
 if __name__ == "__main__":
     if "--index" in sys.argv[1:]:
-        if broken := broken_links():
-            sys.exit("links to missing folders:\n" + "\n".join(broken))
         (ROOT / "README.md").write_text(index(), encoding="utf-8", newline="\n")
         print("wrote README.md")
         sys.exit()
     pages = sys.argv[1:] or [p.parent.relative_to(ROOT).as_posix() for c in categories() for p in scripts(c)]
     for page in pages:
-        (script,) = (ROOT / page).glob("example_*.py")
+        (script,) = [*((ROOT / page).glob("example_*.py")), *((ROOT / page).glob("case_*.py"))]
         (script.parent / "README.md").write_text(render(script), encoding="utf-8", newline="\n")
         print(f"rendered {page}")

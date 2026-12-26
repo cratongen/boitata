@@ -1,14 +1,14 @@
 import importlib.util
-import re
 from pathlib import Path
 from types import SimpleNamespace
 
 import boitata as bt
 import pytest
+import yaml
 
 ROOT = Path(__file__).parents[2]
-API = ROOT / "docs" / "api"
 HOOKS = ROOT / "docs" / "hooks.py"
+MKDOCS = ROOT / "mkdocs.yml"
 
 
 @pytest.fixture(scope="module")
@@ -21,56 +21,52 @@ def hooks():
     return module
 
 
-@pytest.mark.skipif(not API.is_dir(), reason="docs/api not present")
-def test_every_public_name_has_an_api_entry():
-    documented = {
-        name for page in API.glob("*.md") for name in re.findall(r"::: boitata\.(\w+)", page.read_text())
-    }
+def test_every_public_name_has_an_api_entry(hooks):
+    documented = {name for _, _, names in hooks.sections() for name in names}
     assert set(bt.__all__) - documented == set()
 
 
-def test_trail_marks_earlier_chapters_done_and_leaves_missing_pages_unlinked(hooks):
-    chapters = [("01-a", "A", True), ("02-b", "B", True), ("03-c", "C", True), ("04-d", "D", False)]
-    out = hooks.trail(chapters, "02")
-    assert '<li class="done" markdown="span">[1. A](../01-a/learn_01.md)</li>' in out
-    assert '<li class="here" markdown="span"><span>2. B</span></li>' in out
-    assert "[3. C](../03-c/learn_03.md)" in out and "<span>4. D</span>" in out
-    assert [slug for slug, _, _ in hooks.chapters(ROOT)] == hooks.CHAPTERS.split()
+def test_mkdocs_nav_has_six_standard_tabs():
+    class _Loader(yaml.SafeLoader):
+        pass
+
+    _Loader.add_multi_constructor("", lambda loader, suffix, node: None)
+    cfg = yaml.load(MKDOCS.read_text(encoding="utf-8"), Loader=_Loader)
+    tabs = [next(iter(item)) for item in cfg["nav"]]
+    assert tabs == ["Home", "Install", "Guide", "Examples", "Case studies", "API"]
 
 
-def test_learn_page_gets_trail_after_heading_and_search_boost(hooks):
-    page = SimpleNamespace(file=SimpleNamespace(src_uri="learn/01-samples-and-support/learn_01.md"), meta={})
-    out = hooks.on_page_markdown("<!-- x -->\n\n# Samples\n\nIntro.", page)
-    assert out.index("# Samples") < out.index('class="bt-trail"') < out.index("Intro.")
-    assert page.meta["search"] == {"boost": 2}
-    times = SimpleNamespace(file=SimpleNamespace(src_uri="examples/01-a/01-b/mg_execution_times.md"), meta={})
+def test_search_ranking_and_common_links(hooks):
+    guide = SimpleNamespace(file=SimpleNamespace(src_uri="guide/containers.md"), meta={})
+    out = hooks.on_page_markdown("See [common](../../common.py).", guide)
+    assert guide.meta["search"] == {"boost": 2}
+    assert "https://github.com/cratongen/boitata/blob/main/examples/common.py" in out
+
+    times = SimpleNamespace(
+        file=SimpleNamespace(src_uri="examples/workflows/01-a/mg_execution_times.md"), meta={}
+    )
     hooks.on_page_markdown("# Times", times)
     assert times.meta["search"] == {"exclude": True}
 
 
-def test_used_in_finds_calls_and_chips_prefer_the_first_pages(hooks):
+def test_used_in_finds_calls_and_chips_prefer_case_studies(hooks):
     pages = [
-        ("learn/01-a/learn_01.md", "One", "sk = bt.OrdinaryKriging(v)"),
-        (
-            "examples/06-k/01-o/example_06_01.md",
-            "Two",
-            "from x import y\nok.OrdinaryKriging(\nbt.describe(v)",
-        ),
-        ("examples/03-e/01-d/example_03_01.md", "Three", "df.describe()"),
+        ("examples/case-studies/01-a/case_01.md", "Case One", "ok = bt.OrdinaryKriging(v)"),
+        ("examples/workflows/01-b/example_01.md", "Workflow Two", "ok.OrdinaryKriging(\nbt.describe(v)"),
+        ("examples/workflows/02-c/example_02.md", "Workflow Three", "df.describe()"),
     ]
     uses = hooks.used_in(["OrdinaryKriging", "describe"], pages)
-    assert [t for _, t in uses["OrdinaryKriging"]] == ["One", "Two"] and [t for _, t in uses["describe"]] == [
-        "Two"
-    ]
+    assert [t for _, t in uses["OrdinaryKriging"]] == ["Case One", "Workflow Two"]
+    assert [t for _, t in uses["describe"]] == ["Workflow Two"]
+
     chips = hooks.used_in_chips(uses["OrdinaryKriging"], cap=1)
-    assert "[One](../../learn/01-a/learn_01.md)" in chips and "Two" not in chips
+    assert "[Case One](../../examples/case-studies/01-a/case_01.md)" in chips
+    assert "Workflow Two" not in chips
     assert hooks.used_in_chips([]) == ""
+
     scripts = [uri for uri, _, _ in hooks.script_pages(ROOT)]
-    assert all(uri.startswith("learn/") for uri in scripts[: sum(u.startswith("learn/") for u in scripts)])
-
-
-def test_glossary_is_sorted_deduplicated_raw_html(hooks):
-    out = hooks.glossary([("sill", "The `plateau`."), ("Nugget", "Short <scale>."), ("sill", "Again.")])
-    assert out.startswith("# Glossary\n") and out.index(">Nugget<") < out.index(">sill<")
-    assert '<dt id="sill">' in out and "<code>plateau</code>" in out and "&lt;scale&gt;" in out
-    assert out.count("<dt") == 2 and "Again." not in out
+    n_cases = sum(u.startswith("examples/case-studies/") for u in scripts)
+    n_workflows = sum(u.startswith("examples/workflows/") for u in scripts)
+    assert n_cases == 4
+    assert n_workflows == 14
+    assert all(u.startswith("examples/case-studies/") for u in scripts[:n_cases])

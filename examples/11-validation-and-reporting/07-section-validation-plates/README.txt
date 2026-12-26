@@ -1,1 +1,0 @@
-## Section validation plates

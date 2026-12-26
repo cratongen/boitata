@@ -1,1 +1,0 @@
-## Multigaussian kriging

@@ -8,13 +8,14 @@ hide: [navigation, toc]
 <div markdown>
 <h1>boitatá</h1>
 
-My Python tooling for day-to-day geostatistics.
+Rust-backed Python geostatistics for resource estimation and simulation.
 
-boitatá holds the tools I use for resource work: drill hole checks, statistics, transforms, variograms, kriging, simulation and model checks.
+Validate drill holes, build block models, fit anisotropic variograms, run kriging and stochastic simulation, and check your models in one reproducible Python API.
 
-[Get started](#start-here){ .md-button .md-button--primary }
-[Examples](examples/01-getting-started/index.md){ .md-button }
-[API reference](api/containers/index.md){ .md-button }
+[Install](install.md){ .md-button .md-button--primary }
+[Examples](examples/workflows/index.md){ .md-button }
+[Case studies](examples/case-studies/index.md){ .md-button }
+[API reference](https://cratongen.github.io/boitata/api/containers/){ .md-button }
 </div>
 </div>
 
@@ -23,125 +24,81 @@ boitatá holds the tools I use for resource work: drill hole checks, statistics,
 <ol class="bt-path" markdown>
 <li markdown="block">**[Install](install.md)**
 
-One command: `pip install "boitata[all]"`.
+Install prebuilt wheels with `pip install "boitata[all]"`.
 </li>
-<li markdown="block">**[Learning track](learn/01-samples-and-support/learn_01.md)**
+<li markdown="block">**[Guide](guide/containers.md)**
 
-What a sample stands for, before any code.
+Learn how containers, estimators, simulators, and Arrow storage work together.
 </li>
-<li markdown="block">**[Quick tour](examples/01-getting-started/01-quick-tour/example_01_01.md)**
+<li markdown="block">**[Quick tour](examples/workflows/01-quick-tour-and-io/example_01.md)**
 
-From samples to a checked estimate in one page of code.
+Move from raw samples to a validated kriging estimate in one script.
 </li>
-<li markdown="block">**[Case studies](examples/12-case-studies/index.md)**
+<li markdown="block">**[Case studies](examples/case-studies/index.md)**
 
-Whole problems, from the question to the decision.
+Work through four full deposits from collar tables to reported tonnes and risk.
 </li>
 </ol>
 
 ## With a coding agent
 
-Install the [boitatá plugin](install.md#agent-plugin) in Claude, Codex, ChatGPT or Antigravity, and the agent stops
-guessing at the calls: it follows the library's rules and reads each signature from the package you installed.
-In Claude Code:
+Install the [boitatá plugin](install.md#agent-plugin) in Claude Code, Codex, ChatGPT, or Antigravity. The plugin instructs the agent to inspect `_boitata.pyi` and docstrings in your installed version before writing code.
 
 ```text
 /plugin marketplace add cratongen/boitata
 /plugin install boitata@boitata
 ```
 
-## Modules
+## What boitatá covers
 
 <div class="grid cards" markdown>
 
--   :material-school-outline: **[Learn](learn/index.md)**
+-   :material-database-outline: **[Containers, Arrow and I/O](guide/containers.md)**
 
     ---
 
-    Six chapters of geostatistics from the ground up, each with diagrams and runnable code.
+    Store tables, point sets, drill holes, block models, meshes, and polylines in Arrow memory and Parquet files.
 
--   :material-sitemap-outline: **[Guide](guide/organization.md)**
-
-    ---
-
-    How the library is organized, so you can guess your way around it, and [which page answers your question](guide/finder.md).
-
--   :material-rocket-launch-outline: **[First steps](examples/01-getting-started/index.md)**
+-   :material-compass-outline: **[Drill holes and domains](guide/drillholes.md)**
 
     ---
 
-    A quick tour from samples to a checked estimate, plus short pages such as saving to Parquet.
+    Audit collars and surveys, desurvey trajectories, merge interval tables, composite by domain, and flag solids.
 
--   :material-database-outline: **[Data and geometry](examples/03-geometry-and-block-models/index.md)**
-
-    ---
-
-    Drill holes, composites, block models, solids, meshes and GIS files.
-
--   :material-chart-bell-curve: **[Exploratory analysis](examples/05-exploratory-analysis/index.md)**
+-   :material-chart-bell-curve: **[Exploratory analysis and transforms](guide/eda-and-transforms.md)**
 
     ---
 
-    Declustering, top cuts, contacts, swaths and data spacing before any model.
+    Decluster preferential drilling, evaluate top cuts, transform compositions with log-ratios, and build Gaussian factors.
 
--   :material-swap-horizontal: **[Transforms](examples/06-transforms/index.md)**
-
-    ---
-
-    Normal scores, log-ratios, multivariate factors and imputation.
-
--   :material-vector-curve: **[Spatial continuity](examples/07-variography/index.md)**
+-   :material-vector-curve: **[Variography and search plans](guide/variography.md)**
 
     ---
 
-    Experimental variograms, model fitting and coregionalization.
+    Compute directional variograms and variogram maps, fit nested models and coregionalizations, and calibrate search passes.
 
--   :material-grid: **[Kriging](examples/09-estimation/index.md)**
-
-    ---
-
-    Point and block kriging, cokriging, indicators and search tuning.
-
--   :material-shape-outline: **[Categories and domains](examples/08-domains-and-geology/index.md)**
+-   :material-grid: **[Estimation and recoverable resources](guide/estimation.md)**
 
     ---
 
-    Rock types as proportions, probabilities and simulated layouts.
+    Run ordinary, universal, block, indicator, and cokriging, plus discrete Gaussian change of support and uniform conditioning.
 
--   :material-dice-multiple-outline: **[Stochastic simulation](examples/10-simulation/index.md)**
-
-    ---
-
-    SGS, turning bands and cosimulation, reproducible from one seed.
-
--   :material-pickaxe: **[Recoverable resources](examples/09-estimation/index.md)**
+-   :material-dice-multiple-outline: **[Simulation and geological modeling](guide/simulation-and-modeling.md)**
 
     ---
 
-    Tonnes and grade above cutoff at the size of a mining block.
+    Draw deterministic realizations with SGS, turning bands, SIS, plurigaussian, and SNESIM, and build implicit surfaces.
 
--   :material-check-decagram-outline: **[Checking models](examples/11-validation-and-reporting/index.md)**
-
-    ---
-
-    Cross-validation, swaths, realization checks and classification.
-
--   :material-layers-triple-outline: **[Geological modeling](examples/08-domains-and-geology/index.md)**
+-   :material-check-decagram-outline: **[Validation, classification and protocol](guide/validation-and-protocol.md)**
 
     ---
 
-    Grade shells, contact surfaces and layered horizons.
+    Check global bias, cross-validation, swaths, realization reproduction, resource classification, and `minetypes` exchange.
 
--   :material-book-open-page-variant-outline: **[Case studies](examples/12-case-studies/index.md)**
-
-    ---
-
-    Four deposits, each from raw tables to a result.
-
--   :material-texture-box: **[Multiple-point statistics](examples/10-simulation/index.md)**
+-   :material-book-open-page-variant-outline: **[Case studies](examples/case-studies/index.md)**
 
     ---
 
-    SNESIM on categories and on continuous values, with multigrid and hard data.
+    Follow coal seam, massive sulfide, iron ore, and nickel laterite workflows from raw tables to final reports.
 
 </div>

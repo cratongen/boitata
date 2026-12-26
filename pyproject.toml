@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "boitata"
-description = "My Python tooling for day-to-day geostatistics"
+description = "Rust-backed Python geostatistics for drill holes, block models, variography, kriging, and simulation"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"

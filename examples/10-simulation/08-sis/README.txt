@@ -1,1 +1,0 @@
-## Sequential indicator simulation

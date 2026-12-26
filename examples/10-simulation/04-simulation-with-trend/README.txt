@@ -1,1 +1,0 @@
-## Simulation with a trend

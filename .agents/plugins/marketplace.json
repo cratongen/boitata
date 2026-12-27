@@ -1,6 +1,6 @@
 {
   "name": "boitata",
-  "interface": { "displayName": "boitatá" },
+  "interface": { "displayName": "boitata" },
   "plugins": [
     {
       "name": "boitata",

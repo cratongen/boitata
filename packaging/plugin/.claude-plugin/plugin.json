@@ -1,10 +1,10 @@
 {
   "name": "boitata",
   "version": "0.7.3",
-  "description": "How to write correct boitatá code: the kinds of object, the calls each one takes, and where to look up a signature in the installed package.",
+  "description": "Write fluent geostatistics and resource estimation code with boitata: drill holes, declustering, variography, kriging, simulation, recoverable resources, implicit models, and model checks.",
   "author": { "name": "Gustavo Pretto Scholze" },
   "homepage": "https://cratongen.github.io/boitata/",
   "repository": "https://github.com/cratongen/boitata",
   "license": "MIT",
-  "keywords": ["geostatistics", "kriging", "variogram", "mining", "python"]
+  "keywords": ["geostatistics", "kriging", "variogram", "simulation", "mining", "python"]
 }

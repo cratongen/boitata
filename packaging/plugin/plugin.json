@@ -1,25 +1,25 @@
 {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "boitata",
-  "displayName": "boitatá",
+  "displayName": "boitata",
   "version": "0.7.3",
-  "description": "How to write correct boitatá code: the kinds of object, the calls each one takes, and where to look up a signature in the installed package.",
+  "description": "Write fluent geostatistics and resource estimation code with boitata: drill holes, declustering, variography, kriging, simulation, recoverable resources, implicit models, and model checks.",
   "author": { "name": "Gustavo Pretto Scholze" },
   "homepage": "https://cratongen.github.io/boitata/",
   "repository": "https://github.com/cratongen/boitata",
   "license": "MIT",
-  "keywords": ["geostatistics", "kriging", "variogram", "mining", "python"],
+  "keywords": ["geostatistics", "kriging", "variogram", "simulation", "mining", "python"],
   "suggestedPrompts": [
-    "Krige the clustered metal survey dataset with boitatá and cross-validate the plan",
-    "Fit a variogram to my composites with boitatá and plot it",
-    "Simulate grades with SGS in boitatá and check the histogram and the variogram"
+    "Composite drill holes, fit a variogram, run block kriging, and cross-validate with boitata",
+    "Run SGS with boitata and check histogram and variogram reproduction with check_realizations",
+    "Compute recoverable grade-tonnage curves with HermiteAnamorphosis and UniformConditioning in boitata"
   ],
   "extensions": {
     "com.openai": {
       "interface": {
-        "displayName": "boitatá",
-        "shortDescription": "Correct boitatá geostatistics",
-        "longDescription": "How to write correct boitatá code: the kinds of object, the calls each one takes, and where to look up a signature in the installed package.",
+        "displayName": "boitata",
+        "shortDescription": "Fluent boitata geostatistics",
+        "longDescription": "Write fluent geostatistics and resource estimation code with boitata: drill holes, declustering, variography, kriging, simulation, recoverable resources, implicit models, and model checks.",
         "developerName": "Gustavo Pretto Scholze",
         "category": "Coding",
         "websiteURL": "https://cratongen.github.io/boitata/"

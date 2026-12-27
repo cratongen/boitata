@@ -1,12 +1,12 @@
 {
   "name": "boitata",
-  "description": "Teaches coding agents the boitatá geostatistics library.",
+  "description": "Teaches coding agents the boitata geostatistics library.",
   "owner": { "name": "Gustavo Pretto Scholze" },
   "plugins": [
     {
       "name": "boitata",
       "source": "./packaging/plugin",
-      "description": "How to write correct boitatá code: the kinds of object, the calls each one takes, and where to look up a signature in the installed package."
+      "description": "Write fluent geostatistics and resource estimation code with boitata: drill holes, declustering, variography, kriging, simulation, recoverable resources, implicit models, and model checks."
     }
   ]
 }

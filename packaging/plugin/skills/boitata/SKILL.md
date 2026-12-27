@@ -1,286 +1,250 @@
 ---
 name: boitata
-description: How to write correct code with boitatá (`import boitata as bt`), the Rust-core Python geostatistics library - drill holes, compositing, block models, declustering, transforms, variograms, kriging, simulation, recoverable resources and model checks. Use whenever code imports `boitata`, or the user asks for geostatistics or resource-estimation work in Python and boitatá is installed or wanted.
+description: Write correct geostatistics and mineral resource estimation code with boitata (`import boitata as bt`). Use for drill holes, compositing, declustering, capping, variograms, kriging, SGS/DSS/SIS/TurningBands/SNESIM/ImageQuilting simulation, recoverable resources, compositional transforms, implicit modeling, spacing studies, and model validation in Python, even when the user does not name boitata. Do not use for synthetic truth deposits (`orebodies`), Markov/HMM facies (`transiograms`), mesh booleans (`wireframes`), forward geophysics (`geophysics`), pit or stope optimization (`mineplanning`), production scheduling (`minescheduling`), or out-of-core SEG-Y (`segyrs`).
 ---
 
-# boitatá
+# boitata
 
-boitatá is imported as `bt`. Install it with `pip install "boitata[all]"` (Python ≥ 3.11).
+Import `boitata` as `bt`. Install with `pip install "boitata[all]"` (Python 3.11 or newer; NumPy is the only core dependency).
 
 ```python
 import boitata as bt
+
+print(bt.__version__)
 ```
 
-## Look it up before you write it
+Read the bundled reference files when you need deeper coverage:
 
-Do not write a boitatá call from memory. The installed package carries its own reference, and it matches the
-installed version exactly:
+- Read [references/api-catalog.md](references/api-catalog.md) when you need the complete list of all 219 `bt.__all__` symbols plus `bt.datasets`, `bt.plot`, and `bt.plot3d`.
+- Read [references/workflows-and-siblings.md](references/workflows-and-siblings.md) when you need advanced recipes (compositions, uniform conditioning, MPS, implicit modeling, out-of-core streaming, spacing studies) or cross-library `__minetypes__` handoffs to any sibling package.
+
+## Scope and sibling boundaries
+
+`boitata` belongs to the eight-library `cratongen` family. None imports another; containers cross through the `__minetypes__` v1 protocol, Arrow streams, and NumPy arrays.
+
+| Library | Import | Owns |
+| --- | --- | --- |
+| boitata | `import boitata as bt` | Geostatistics: drill holes, compositing, declustering, variography, kriging, simulation, recoverable resources, implicit models, model checks |
+| geophysics | `import geophysics as gp` | Forward geophysical modeling: gravity, magnetics, seismic FDTD/reflectivity, DC/IP, EM, MT, GPR, rock physics |
+| mineplanning | `import mineplanning as mp` | Economic block valuation, slope precedence, ultimate pit, nested shells, pushbacks, stope optimization, pit design |
+| minescheduling | `import minescheduling as ms` | Open-pit and underground production scheduling, stockpiles, blending, stochastic scheduling |
+| orebodies | `import orebodies as ob` | Seeded synthetic deposits with known truth grids, multi-phase drilling campaigns, blastholes, reconciliation |
+| segyrs | `import segyrs` | Reading, writing, editing, and slicing SEG-Y files larger than memory |
+| transiograms | `import transiograms as tg` | Markov chains, hidden Markov models, transiograms, T-PROGS and MCRF categorical simulation |
+| wireframes | `import wireframes as wf` | Solids, surfaces, and strings: exact mesh booleans, repair, loft, extrude, DTM, exact block fractions |
+
+## Task to API routing
+
+### Containers, cleaning, I/O, and units
+
+| Task | Primary API | Minimal call shape |
+| --- | --- | --- |
+| Tabular, point, polyline, mesh, grid data | `bt.Table`, `bt.PointSet`, `bt.Polylines`, `bt.Mesh`, `bt.BlockModel` | `bt.BlockModel(origin, size, count, length_unit="m")` |
+| Desurvey and composite drill holes | `bt.Drillholes`, `bt.Drillholes.from_tables`, `bt.check_drillholes`, `bt.fix_drillholes` | `bt.Drillholes.from_tables(data, intervals="assays").composite(2.0, ["CU_PCT"])` |
+| Clean columns in a reproducible chain | `bt.Pipeline`, `bt.ToNull`, `bt.DropNull`, `bt.RenameColumns`, `bt.Replace` | `bt.Pipeline([("nulls", bt.ToNull([-99])), ("cap", bt.Capping(cap=20.0), "au")])` |
+| Save and load containers losslessly | `bt.write_parquet`, `bt.read_parquet` | `bt.write_parquet(path, grid); bt.read_parquet(path)` |
+| Stream models larger than RAM | `bt.BlockModelFile`, `bt.map_blocks` | `bt.map_blocks(src, dst, func, rows=100_000)` |
+| Exchange formats | `bt.read_csv`, `bt.read_gslib`, `bt.read_mesh`, `bt.read_geotiff`, `bt.read_segy`, `bt.read_geopackage`, `bt.read_vtk` | `bt.read_gslib(path)` |
+| Tag and convert units | `bt.set_units`, `bt.units`, `bt.UnitArray`, `.with_units`, `.convert_units` | `with bt.units(columns={"V": "ppm"}, length="m"): ...` |
+
+### EDA, declustering, variography, and transforms
+
+| Task | Primary API | Minimal call shape |
+| --- | --- | --- |
+| Weighted statistics and comparisons | `bt.describe`, `bt.describe_by`, `bt.correlation`, `bt.capping_report`, `bt.grade_tonnage` | `bt.describe("V", data=samples, weights=w)` |
+| Decluster preferential sampling | `bt.cell_declustering`, `bt.polygon_declustering`, `bt.weight_declustering` | `bt.cell_declustering(samples, "V")` |
+| Variograms and LMC | `bt.experimental_variogram`, `bt.variogram_map`, `bt.variogram_volume`, `bt.Variogram`, `bt.Coregionalization` | `bt.experimental_variogram(samples, "V", 10.0, 120.0).fit("spherical")` |
+| Univariate transforms | `bt.NormalScore`, `bt.Capping`, `bt.BoxCox`, `bt.HermiteAnamorphosis`, `bt.despike` | `bt.NormalScore().fit("V", data=samples, weights=w)` |
+| Multivariate decorrelation | `bt.PPMT`, `bt.PCA`, `bt.MAF`, `bt.StepwiseConditional`, `bt.GaussianImputer` | `bt.PPMT(seed=0).fit(samples, columns=["Cu", "Au"])` |
+| Compositional log-ratios | `bt.ALR`, `bt.CLR`, `bt.ILR`, `bt.closure`, `bt.replace_below_detection` | `bt.ILR(parts=["Co", "Cr", "Ni"], total=100.0).fit_transform(pts)` |
+
+### Estimators and recoverable resources
+
+| Task | Primary API | Minimal call shape |
+| --- | --- | --- |
+| Point and block kriging | `bt.OrdinaryKriging`, `bt.SimpleKriging`, `bt.BlockKriging`, `bt.UniversalKriging`, `bt.ExternalDriftKriging` | `bt.BlockKriging(vgm, search, size).fit(samples, "V").predict(grid)` |
+| Multivariate and specialized kriging | `bt.Cokriging`, `bt.BayesianKriging`, `bt.FactorialKriging`, `bt.DualKriging` | `bt.Cokriging(lmc, search).fit(samples, ["Cu", "Au"]).predict(grid)` |
+| Indicator and conditional distributions | `bt.IndicatorKriging`, `bt.MultipleIndicatorKriging`, `bt.CategoricalIndicatorKriging`, `bt.DisjunctiveKriging`, `bt.MultigaussianKriging` | `bt.MultipleIndicatorKriging(vgms, search, thresholds).fit(samples, "V").predict(grid)` |
+| Non-kriging baselines | `bt.InverseDistance`, `bt.NearestNeighbor`, `bt.MovingAverage`, `bt.MovingMedian`, `bt.LocalLeastSquares` | `bt.InverseDistance(search, power=2.0).fit(samples, "V").predict(grid)` |
+| Change of support and UC | `bt.change_of_support`, `bt.UniformConditioning`, `bt.affine_correction`, `bt.indirect_lognormal_correction`, `bt.localize` | `r_smu, block_anam = bt.change_of_support(anam, vgm, smu_size)` |
+
+### Simulators, MPS, implicit geometry, and checks
+
+| Task | Primary API | Minimal call shape |
+| --- | --- | --- |
+| Continuous Gaussian and direct simulation | `bt.SGS`, `bt.DSS`, `bt.TurningBands`, `bt.MultivariateSimulation` | `bt.SGS(vgm_ns, search).fit(samples, "V").simulate(grid, n=100, seed=0)` |
+| Categorical and MPS simulation | `bt.SIS`, `bt.Plurigaussian`, `bt.SNESIM`, `bt.ImageQuilting` | `bt.SNESIM(ti, "facies").simulate(grid, n=20, seed=0)` |
+| Implicit surfaces, unfolding, topography | `bt.ImplicitModel`, `bt.Unfold`, `bt.LocalAnisotropy`, `bt.topography`, `bt.outline` | `bt.ImplicitModel().fit(coords, values).predict(grid)` |
+| Search calibration and spacing studies | `bt.calibrate_search`, `bt.spacing_study`, `bt.uncertainty_curve`, `bt.required_spacing` | `bt.calibrate_search(krig, searches, grid, weights=w)` |
+| Model and realization validation | `bt.global_bias`, `bt.swath`, `bt.validate_model`, `bt.check_realizations`, `bt.compare_models`, `bt.classify` | `bt.check_realizations(grid, summary, samples, "V", weights=w)` |
+| GPU compute control | `bt.gpu_available`, `bt.gpu_info`, `bt.default_device`, `bt.set_default_device` | `sim.simulate(grid, n=100, seed=0, device="auto")` |
+
+## Conventions and silent failure traps
+
+- **Options go to the constructor, data to `fit`, targets to `predict`, `transform`, or `simulate`.** Options are keyword-only (`bt.Search(radius=60, max_samples=24)`, never `bt.Search(60, 24)`). `fit` returns `self`.
+- **Transforms and estimators order `fit` arguments differently.** Estimators and simulators take `fit(container, "col")`. Univariate transforms (`NormalScore`, `Capping`, `BoxCox`, `HermiteAnamorphosis`) take `fit("col", data=container)` or `fit(array)`.
+- **Containers are immutable and `filter` requires a NumPy boolean array.** Always assign `grid = grid.with_column(...)`. Pass `np.asarray(mask, dtype=bool)` to `.filter(mask)`; a Python `list` raises `TypeError`.
+- **Geometry is right-handed 3D ENU (`z` up) with x-fastest block order.** A 2D `(n, 2)` input gets `z = 0`. `BlockModel.origin` is the outer minimum corner of cell `(0, 0, 0)`, not its center. Flat index is `ix + nx * (iy + ny * iz)`; reshape a regular column with `.reshape(nz, ny, nx)`.
+- **Drillhole dip sign trap.** `bt.Variogram`, `bt.Search`, and `bt.BlockModel` use `(azimuth, dip, rake)` in degrees with azimuth clockwise from north and dip positive downward. `bt.Drillholes(..., dip="DIP")` also treats **positive dip as downward** (`+90` points straight down; `-90` points straight up). External CSVs and `orebodies` often store vertical-down dip as `-90`: negate `DIP` before passing to `bt.Drillholes`, pass `dip=None, inclination="INC"` (angle from vertical down, `0` straight down), or load via `bt.Drillholes.from_minetypes(...)` which converts protocol negative-down dip automatically.
+- **Unit registry and `wt%` trap.** `.with_units(...)`, `bt.set_units(...)`, and `bt.units(...)` validate against boitata's unit registry (`g/t`, `ppm`, `ppb`, `%`, `kg/t`, `oz/t`, `lb/st`, `t/m3`, `m`, `ft`, `deg`, etc.) and raise `bt.InvalidInput` on unknown labels such as `wt%` or `pH`. Use `%` for mass-fraction grade in percent. `from_minetypes` carries foreign labels like `wt%` as written and raises `bt.InvalidInput` only if you call `.convert_units(...)` on that column. `bt.UnitArray` preserves `.unit` on indexing and drops back to a plain `ndarray` on arithmetic.
+- **Missing values and errors.** Readers turn `-99`, `-999`, `1e21`, `NA`, `NULL`, and blanks into `NaN`. `bt.describe` skips `NaN`, while estimators, transforms, and variograms raise `bt.InvalidInput`. Filter finite rows first and report the dropped count. All custom exceptions derive from `bt.BoitataError`: `bt.InvalidInput` (`ValueError`), `bt.MissingColumn` (`KeyError`), and `bt.FileError` (`OSError`).
+- **Determinism and serialization.** Simulations take integer `seed` and give identical results at any thread count. Save value objects and fitted transforms as JSON (`to_json` / `from_json`), containers with `bt.write_parquet` / `bt.read_parquet`, and fitted estimators or summaries with `to_parquet` / `from_parquet`. `bt.write_csv` drops block geometry, rotation, CRS, and units.
+
+## Verified end-to-end recipes
+
+### Drillholes to block kriging and Parquet round-trip
+
+```python
+import tempfile
+from pathlib import Path
+import numpy as np
+import boitata as bt
+
+data = bt.datasets.tailings_reprocessing()
+holes = bt.Drillholes.from_tables(data, intervals="assays")
+comps = holes.composite(2.0, ["AU_GPT"])
+comps = comps.filter(~np.isnan(comps["AU_GPT"]))
+
+decl = bt.cell_declustering(comps, "AU_GPT")
+vgm = bt.experimental_variogram(comps, "AU_GPT", 25.0, 250.0).fit("spherical")
+search = bt.Search(radius=150.0, max_samples=24, min_samples=4)
+
+lo, hi = comps.bounds
+size = (40.0, 40.0, 4.0)
+count = tuple(max(1, int(np.ceil((hi[i] - lo[i]) / size[i]))) for i in range(3))
+grid = bt.BlockModel(lo, size, count, length_unit="m")
+
+krig = bt.BlockKriging(vgm, search, size).fit(comps, "AU_GPT")
+est, var = krig.predict(grid, return_variance=True)
+grid = grid.with_column("AU_GPT", est).with_column("AU_GPT_var", var)
+
+with tempfile.TemporaryDirectory() as tmp:
+    out = Path(tmp) / "tailings.parquet"
+    bt.write_parquet(out, grid)
+    reloaded = bt.read_parquet(out)
+    assert len(reloaded) == len(grid)
+    assert np.allclose(reloaded["AU_GPT"], est, equal_nan=True)
+assert np.isfinite(decl.mean) and int(np.isfinite(est).sum()) > 0
+```
+
+### Sequential Gaussian simulation, units, and representative realizations
+
+```python
+import numpy as np
+import boitata as bt
+
+samples = bt.datasets.clustered_metal_survey()
+ns = bt.NormalScore().fit("V", data=samples)
+pts = samples.with_column("V_ns", ns.transform("V", data=samples))
+vgm_ns = bt.experimental_variogram(pts, "V_ns", 10.0, 120.0).fit("spherical")
+search = bt.Search(radius=60.0, max_samples=24, min_samples=4)
+model = bt.BlockModel(origin=(2.5, 2.5), size=(10.0, 10.0), count=(26, 30))
+
+sim = bt.SGS(vgm_ns, search).fit(samples, "V")
+summary = sim.simulate(model, n=12, seed=42, cutoffs=[200.0], keep=[0, 1, 2, 3, 4])
+picked = bt.select_realizations(summary, 3)
+
+with bt.units(columns={"V": "ppm"}, length="m"):
+    tagged = bt.PointSet(samples.coords, {"V": samples["V"]})
+    assert tagged.units == {"V": "ppm"} and tagged.length_unit == "m"
+    arr = tagged["V"]
+    assert isinstance(arr, bt.UnitArray) and arr.unit == "ppm"
+    assert not isinstance(arr * 2.0, bt.UnitArray)
+
+assert summary.mean.shape == (len(model),)
+assert summary.realizations.shape == (5, len(model))
+assert len(picked) == 3
+```
+
+## Quantitative self-checks
+
+Before reporting any estimate or simulation, run quantitative checks on the actual outputs and report the numbers in data units: `cross_validate()` for kriging, `global_bias()` and `swath()` against declustered samples for block models, and `check_realizations()` for simulations.
+
+```python
+import numpy as np
+import boitata as bt
+
+samples = bt.datasets.clustered_metal_survey()
+decl = bt.cell_declustering(samples, "V")
+search = bt.Search(radius=60.0, max_samples=24, min_samples=4)
+model = bt.BlockModel(origin=(2.5, 2.5), size=(10.0, 10.0), count=(26, 30))
+
+vgm = bt.experimental_variogram(samples, "V", 10.0, 120.0).fit("spherical")
+krig = bt.OrdinaryKriging(vgm, search).fit(samples, "V")
+est = krig.predict(model)
+cv = krig.cross_validate()
+bias = bt.global_bias(est, samples["V"], data_weights=decl.weights)
+sw = bt.swath(model, est, 40.0, axis="x")
+
+ns = bt.NormalScore().fit("V", data=samples, weights=decl.weights)
+vgm_ns = bt.experimental_variogram(
+    samples.with_column("V_ns", ns.transform("V", data=samples)), "V_ns", 10.0, 120.0
+).fit("spherical")
+summary = bt.SGS(vgm_ns, search).fit(samples, "V", weights=decl.weights).simulate(
+    model, n=10, seed=0, keep=[0, 1, 2, 3]
+)
+check = bt.check_realizations(
+    model, summary, samples, "V", weights=decl.weights, variogram=vgm_ns, lag=10.0, max_lag=80.0
+)
+
+assert abs(cv.mean_error) < 50.0 and cv.correlation > 0.5 and np.isfinite(cv.slope)
+assert abs(bias["relative"]) < 0.25
+assert len(sw) > 0 and len(check.statistics) == 5
+```
+
+## Performance, memory, and GPU guardrails
+
+- **Do not keep realizations nobody reads.** `simulate` defaults to `keep=False` and streams statistics (`summary.mean`, `summary.std`, `summary.cv`, `cutoffs=`, `grade_tonnage_cutoffs=`, `blocks=`, `groups=`, `window=`) without holding `(n, targets)` in memory. Pass `keep=[0, 1, 2]` for a few realizations to inspect, or rank all realizations from `summary.realization_mean` first and re-run with the same `seed` and `keep=[indices]`. `quantiles=` and `tolerances=` buffer every realization internally, so request them only when needed.
+- **Keep the shared multigrid path in `SGS` and `DSS`.** Pass the `BlockModel` itself (or a masked `grid.filter(mask)`), never `grid.coords`, so neighbor indices and kriging weights are solved once per batch. `octant=True`, `sectors=`, `high_grade=`, `soft=`, `min_holes=`, sub-blocked targets, or simulated `(n, targets)` `domains=` fall back to a random path per realization (as do `anisotropy=`, trends, fitted domains, and secondary variables in `DSS`).
+- **One Rust call, never a Python loop.** Fit once and reuse (`krig.with_search(search)` swaps searches without refitting). Pass `domain_column=` to estimate all domains in one call; filter `grid.filter(mask)` before `predict` instead of estimating air or waste blocks. Never call `simulate(n=1)` inside a loop.
+- **Stream large models.** Use `bt.BlockModelFile(path).chunks(columns=[...], rows=...)` or `bt.map_blocks(src, dst, func, rows=...)` for models larger than memory.
+- **GPU execution.** `SGS`, `DSS`, `TurningBands`, `SIS`, `Plurigaussian`, `SNESIM`, and `ImageQuilting` accept `device="cpu" | "gpu" | "auto"` (global default via `bt.set_default_device(...)`, inspect with `bt.gpu_available()` and `bt.gpu_info()`). Leave `memory`, `batch`, and `path` at their defaults unless constrained.
+- **Never promise an unmeasured speed.** Report timings only after measuring them on the user's workload.
+
+## Cross-library `__minetypes__` handoffs
+
+All seven core containers (`Table`, `PointSet`, `Polylines`, `Mesh`, `BlockModel`, `Drillholes`, `Categories`) implement `__minetypes__()` (protocol v1) and `Class.from_minetypes(obj)`. Every public `boitata` function and method automatically coerces foreign `__minetypes__` objects of matching kind.
+
+| Sibling | Exchange path |
+| --- | --- |
+| `orebodies` | `bt.BlockModel.from_minetypes(grid)` and `bt.Drillholes.from_minetypes(tables)` (keep truth out of fitting) |
+| `transiograms` | `bt.BlockModel.from_minetypes(real)` for simulated grids; `tg.MarkovChain.fit` accepts `bt.Drillholes` directly |
+| `wireframes` | `bt.Mesh.from_minetypes(solid)` and `wf.Mesh.from_minetypes(mesh)`; `solid.block_fraction(bt_model)` |
+| `geophysics` | `gp.from_earth_model(bt_model)` converts regular unrotated `bt.BlockModel` columns directly to SI fields |
+| `mineplanning` | Pass `bt.BlockModel` directly to `mp.evaluate_economics` and `mp.build_slope_precedence` |
+| `minescheduling` | Pass `bt.BlockModel` directly as `block_model=` in `ms.schedule_openpit_dbs` |
+| `segyrs` | Reshape x-fastest `bt.BlockModel` column via `.reshape(nz, ny, nx)` for `(traces, samples)` SEG-Y or use `bt.read_segy` / `bt.write_segy` |
+
+```python
+import numpy as np
+import boitata as bt
+
+model = bt.BlockModel((0.0, 0.0, 0.0), (10.0, 10.0, 5.0), (3, 3, 2), length_unit="m")
+model = model.with_column("au", np.linspace(0.2, 2.5, len(model))).with_units({"au": "g/t"})
+proto = model.__minetypes__()
+assert proto["protocol"] == 1 and proto["kind"] == "block_model" and proto["units"]["au"] == "g/t"
+rebuilt = bt.BlockModel.from_minetypes(proto)
+assert np.allclose(rebuilt["au"], model["au"]) and rebuilt.units == {"au": "g/t"}
+```
+
+See [references/workflows-and-siblings.md](references/workflows-and-siblings.md) for runnable per-sibling recipes across all seven libraries.
+
+## Anti-patterns and live introspection
+
+| Avoid | Use instead |
+| --- | --- |
+| Passing `grid.coords` to `SGS.simulate` or `predict` | Pass the `BlockModel` or `grid.filter(mask)` to keep the shared path and geometry |
+| Passing `keep=True` when only means, cutoffs, or panel averages are needed | Omit `keep` and use `cutoffs=`, `blocks=`, `groups=`, or `grade_tonnage_cutoffs=` |
+| Passing negative-down `-90` dips straight into `bt.Drillholes(..., dip="DIP")` | Negate to positive-down `+90`, pass `dip=None, inclination=...`, or use `bt.Drillholes.from_minetypes(...)` |
+| Calling `.with_units({"fe": "wt%"})` | Use `"%"` for mass-percent grade (`wt%` is outside the unit registry) |
+| Calling `bt.NormalScore().fit(samples, "V")` | Call `bt.NormalScore().fit("V", data=samples)` |
+| Looping over domains, blocks, or `simulate(n=1)` in Python | Pass `domain_column=`, the full container, and `n=` in one Rust call |
+| Saving working block models with `bt.write_csv` | Use `bt.write_parquet` so origin, block size, rotation, CRS, and units survive |
+
+Always inspect the installed package before calling an unfamiliar symbol:
 
 ```sh
-python -c "import boitata, pathlib; print(boitata.__version__, pathlib.Path(boitata.__file__).with_name('_boitata.pyi'))"
+python -c "import boitata as bt, inspect, pathlib; print(bt.__version__, pathlib.Path(bt.__file__).with_name('_boitata.pyi')); print(inspect.signature(bt.BlockKriging))"
 ```
 
-- Search that `_boitata.pyi` stub for the class or function to get its exact signature.
-- `python -c "import boitata as bt; help(bt.OrdinaryKriging.fit)"` prints the NumPy-style docstring, with every
-  argument, its unit and its default.
-- `bt.__all__` lists every public name; `dir(bt.datasets)` and `dir(bt.plot)` list the datasets and the plots.
-- The docs at https://cratongen.github.io/boitata/ hold worked examples under
-  https://cratongen.github.io/boitata/examples/workflows/ and end-to-end case studies under
-  https://cratongen.github.io/boitata/examples/case-studies/.
-
-If a name is not in `bt.__all__`, it does not exist. Say so and offer the closest one that does; do not invent it.
-
-## Kinds of object
-
-Ask which kind you hold, and the calls follow.
-
-| Kind | Examples | You call | Saves as |
-| --- | --- | --- | --- |
-| Container | `Table`, `PointSet`, `Drillholes`, `BlockModel`, `Mesh`, `Polylines` | `with_column`, `filter`, `["V"]`, `coords` | Parquet |
-| Value object | `Variogram`, `Structure`, `Search`, `Categories`, `HighGrade` | properties, `to_json` | JSON |
-| Transform | `NormalScore`, `Capping`, `PPMT`, `PCA`, `MAF` | `fit`, `transform`, `inverse_transform` | JSON |
-| Estimator | `OrdinaryKriging`, `BlockKriging`, `InverseDistance` | `fit`, `predict`, `cross_validate` | Parquet |
-| Simulator | `SGS`, `DSS`, `SIS`, `TurningBands` | `fit`, `simulate` | Parquet |
-| Function | `describe`, `swath`, `experimental_variogram` | one call | its result |
-
-One run through every kind:
-
-```python
-samples = bt.datasets.clustered_metal_survey()
-experimental = bt.experimental_variogram(samples, "V", 10.0, 120.0)
-variogram = experimental.fit("spherical")
-search = bt.Search(radius=60, max_samples=24, min_samples=4)
-grid = bt.BlockModel(origin=(2.5, 2.5), size=(5, 5), count=(52, 60))
-kriging = bt.OrdinaryKriging(variogram, search).fit(samples, "V")
-estimate, variance = kriging.predict(grid, return_variance=True)
-grid = grid.with_column("V", estimate).with_column("V_variance", variance)
-check = kriging.cross_validate()
-fig, ax = bt.plot.histogram("V", data=grid)
-```
-
-## Rules that hold everywhere
-
-- **Options go to the constructor, data to `fit`, targets to `predict`, `transform` or `simulate`.** `fit` returns
-  the object, so calls chain.
-- **Options are keyword-only.** `bt.Search(60, 24)` raises `TypeError`; write `bt.Search(radius=60, max_samples=24)`.
-- **Containers never change in place.** `with_column`, `with_columns` and `filter` return a new container, so assign
-  the result: `grid = grid.with_column(...)`.
-- **A column name stands for a column** wherever the call can see the container: `kriging.fit(samples, "V")`,
-  `bt.describe("V", data=samples)`.
-- **Results are NumPy arrays in target order.** For a block model that is the row order, so the array goes straight
-  into `with_column`. A target the search could not fill is `NaN`. `predict(..., diagnostics=True)` returns a
-  `Table` with slope, efficiency and sample counts per target.
-- **Geometry is 3D.** `(n, 2)` coordinates get `z = 0`; a 2D grid is a `BlockModel` with one block in z. Axes are
-  right-handed with z up.
-- **Ranges are `(major, semi-major, minor)`; a rotation is `(azimuth, dip, rake)` in degrees**, azimuth clockwise
-  from north, dip positive down. The variogram, the search and the block model share that triple.
-- **A `BlockModel` origin is the outer corner of the first block**, not its center. Rows run along x, then y, then z.
-- **Names are spelled out**, in American spelling: `OrdinaryKriging`, `NormalScore`, `experimental_variogram`. Only
-  SGS, DSS, SIS, PCA, MAF and CRS stay short.
-- **Simulations take `seed`**, and the same seed gives the same realizations whatever the thread count.
-- **These are not scikit-learn estimators.** They take coordinates plus one column of values, have no `get_params`
-  and do not drop into a scikit-learn `Pipeline`.
-
-## Missing values
-
-Readers turn sentinels (`-99`, `-999`, `1e21`, `NA`, `NULL`, empty cells) into nulls, which show as `NaN` in NumPy.
-Statistics such as `describe` skip them. Estimators, transforms and variograms refuse them with
-`InvalidInput: values must be finite; drop missing values first`. Drop the rows yourself, and tell the user how
-many went:
-
-```python
-import numpy as np
-
-assayed = samples.filter(~np.isnan(samples["V"]))
-```
-
-## Errors
-
-boitatá's own errors derive from `bt.BoitataError` and from a builtin: `InvalidInput` is a `ValueError`,
-`MissingColumn` a `KeyError`, `FileError` an `OSError`. `MissingColumn` lists the columns the container has. Read
-the message before changing the code; it names the argument at fault.
-
-## Saving
-
-Parameters go to JSON: `variogram.to_json()` and `bt.Variogram.from_json(text)`, the same for a fitted transform.
-Columns go to Parquet: `bt.write_parquet(path, data)` and `bt.read_parquet(path)` for containers,
-`obj.to_parquet(path)` and `Class.from_parquet(path)` for fitted estimators and simulation results. `write_csv`
-drops block size, rotation, CRS and layout, so keep working files in Parquet.
-
-## Data
-
-`bt.datasets` generates every dataset from a seed, offline. Use one for a demonstration or a test in place of
-inventing numbers. Grouping, joining and pivoting belong to Polars or pandas: `data.to_polars()`,
-`data.to_pandas()`.
-
-## Write it fast
-
-Correct boitatá code can still repeat work the library does in one call, or hold every realization, when it
-works around the library. Check each of these before you write a call.
-
-### Do not keep realizations nobody reads
-
-`simulate` returns a summary, and each realization is freed once it has been counted. `keep=True` holds all
-`n` realizations as an `(n, targets)` array. Before you write `keep=`, find out what the user does with the
-realizations. If the request does not say, ask.
-
-| The user wants | Write | Realizations kept |
-| --- | --- | --- |
-| Mean, variance, standard deviation, CV per block | nothing: `summary.mean`, `summary.std`, `summary.cv` | none |
-| Probability or mean grade above a cutoff | `cutoffs=[0.5]` | none |
-| P10, P50, P90 per block | `quantiles=[0.1, 0.5, 0.9]` | none returned |
-| Grade-tonnage curves with their uncertainty | `grade_tonnage_cutoffs=[...]`, `density=` | none |
-| Results at SMU or panel support | `blocks=coarser_model` | none |
-| Results per mine-plan period or per zone | `groups="PERIOD"` | none |
-| A few realizations to plot or check | `keep=[0, 1, 2]` | those |
-| Every realization, to feed another simulation or to save them all | `keep=True` | all |
-
-- `quantiles=` and `tolerances=` hold every value while they accumulate, so they cost the memory of `keep=True`.
-  Ask for them only when the user needs them.
-- Save the result with `summary.to_parquet(path)`. Do not write realizations to one file each.
-- Never call `simulate(n=1)` in a Python loop to collect realizations. One call with `n=` shares the work
-  between them.
-- Leave `memory`, `batch` and `path` at their defaults. They are sized from the machine and the targets.
-- **Use the `n` the user gave.** Without one, keep the default of 100 and say so. Do not raise it "to be safe";
-  the run time grows with it.
-- **Let `simulate` do the averaging.** A result per panel, per period, per zone or in a moving window comes from
-  `blocks=`, `groups=` or `window=`. Never keep every realization to average it in NumPy afterwards.
-- **Rank realizations without keeping them.** `summary.realization_mean` is the mean of each realization. Pick
-  the low, middle and high ones from it, then call `simulate` again with the same `seed` and `keep=[those]`:
-  realization `k` depends only on the seed and `k`, so it comes back identical.
-- **A representative handful** comes from `picked = bt.select_realizations(summary, 5)` on a summary simulated
-  with `keep=`. `picked` indexes `summary.kept`, and the rows are `summary.realizations[picked]`.
-
-### Keep the shared path
-
-On a regular or masked `BlockModel`, SGS and DSS follow one multigrid path by default, so each node's neighbors
-and kriging weights are found once for the batch. The default uses a random path per realization when the inputs
-cannot share one. `path="shared"` raises `InvalidInput` and names the cause.
-
-These inputs leave the shared path:
-
-- targets other than a regular or masked `BlockModel`: points, `grid.coords`, a sub-blocked model;
-- `bt.Search(octant=True)`, `sectors=`, `high_grade=`, `soft=` or `min_holes=`;
-- simulated domains, an `(n, targets)` array passed as `domains=`.
-
-DSS also leaves the shared path for `anisotropy=`, a trend, domains fitted on the samples, and a secondary
-variable. SGS with `anisotropy=` stays on the shared path on a regular or masked block model: a node's anisotropy
-does not change between realizations.
-
-Add one of these only when the user asked for it or the geology needs it, and say when the run uses a random path.
-
-### Pass boitatá containers, not arrays pulled out of them
-
-- **Targets are the `BlockModel` itself**: `simulate(grid)`, `predict(grid)`. `simulate(grid.coords)` gives the
-  same kind of answer, but the blocks arrive as loose points, so the simulation falls back to a random path per
-  realization and loses the shared path that finds each node's neighbors and weights once for all of them.
-- **Blocks inside a domain are a masked model**: `grid.filter(mask)`, not `grid.coords[mask]`.
-- **Samples are the `PointSet` or `Drillholes`, and values are column names**: `fit(samples, "Au")`,
-  `domain_column="ZONE"`, `holes="HOLE_ID"`, `trend="TREND"`. Do not rebuild coordinate and value arrays by hand.
-- **Domains go in one call** through `domain_column=`. Do not loop over the domains in Python, fitting and
-  predicting each one.
-- **Read straight into a container** with the boitatá readers (`bt.read_parquet`, `bt.read_csv`). Do not load a
-  file with pandas and convert it. Go to Polars or pandas (`to_polars()`, `to_pandas()`) only for grouping,
-  joining and pivoting, at the end.
-- **Working files are Parquet.** CSV is for exchange with other software.
-- **A model larger than memory is read in chunks**: `bt.BlockModelFile(path).chunks(columns=[...])`, or
-  `bt.map_blocks(path, out, func)` to compute columns chunk by chunk. Do not load it whole. Name in `columns=`
-  only the columns the code reads; the default reads all of them.
-
-### One call, not a Python loop
-
-Every estimator, simulator and transform takes all its rows in one call and runs them in parallel in Rust. A
-Python `for` over blocks, samples, realizations or domains calls that function once per row.
-
-- **Fit once.** Reuse the fitted object for every `predict` or `simulate`. To try another search, call
-  `kriging.with_search(search)`: it returns a copy that keeps the fitted samples. To come back to a fit in another
-  session, save it with `to_parquet` and load it with `from_parquet`.
-- **Estimate only the blocks that matter.** Filter the model to the domain or the pit first,
-  `inside = grid.filter(mask)`, then `predict(inside)`. Do not estimate every block and mask the result.
-
-### Do not promise a speed
-
-Give the user a time or a speedup only after you ran the code and timed it. Otherwise say it was not measured.
-
-## Hand it to a sibling
-
-boitata is one of a family of standalone libraries for mining and geoscience at https://github.com/cratongen.
-None imports another. They pass NumPy arrays, and tables pass through Arrow, so pandas, polars and pyarrow
-work in between.
-
-| Library | Import | What it does |
-| --- | --- | --- |
-| boitata | `import boitata as bt` | Geostatistics: drill holes, compositing, block models, variograms, kriging, simulation |
-| segyrs | `import segyrs` | Read, write and slice SEG-Y files, including files larger than memory |
-| transiograms | `import transiograms as tg` | Markov chains, hidden Markov models, transiograms and categorical simulation |
-| wireframes | `import wireframes as wf` | Solids, surfaces and strings: read, write, measure and combine |
-
-<!-- Below this line: what boitata hands to each sibling and takes from it, with one short example per neighbour.
-Only calls that exist today in both libraries, checked against ../<sibling>/python/<pkg>/*.pyi. -->
-
-**wireframes.** A mesh crosses as `coords` of shape `(n, 3)` and `triangles` of shape `(m, 3)`. A point set
-crosses as `coords` plus its columns. `to_pyarrow()` is the Arrow table. `wf.PointSet` and `wf.Mesh` take the
-NumPy arrays, and `coords` with `triangles` come back into `bt.Mesh`.
-
-```python
-import numpy as np
-import boitata as bt
-import wireframes as wf
-
-samples = bt.datasets.clustered_metal_survey()
-table = samples.to_pyarrow()
-points = wf.PointSet(samples.coords, {"V": np.asarray(table.column("V"))})
-lens = bt.datasets.stacked_sulphide_lenses()["lens_1"]
-solid = wf.Mesh(lens.coords, lens.triangles)
-back = bt.Mesh(solid.coords, solid.triangles)
-```
-
-**transiograms.** Lithology intervals cross as arrays. Encode text with `tg.Categories.from_labels` before
-`MarkovChain.fit`. The default `direction="up"` reads each hole from its base, so the overburden that caps every
-hole has no transition out of it; `on_empty_row="uniform"` lets the fit run. `simulate_beds` returns integer
-codes in that category order.
-
-```python
-import numpy as np
-import boitata as bt
-import transiograms as tg
-
-lith = bt.datasets.stacked_sulphide_lenses()["lithology"]
-labels = np.asarray(lith["LITH"])
-categories = tg.Categories.from_labels(labels)
-codes = categories.encode(labels)
-chain = tg.MarkovChain(on_empty_row="uniform").fit(
-    codes,
-    holes=np.asarray(lith["HOLE_ID"]),
-    from_=np.asarray(lith["FROM"], dtype=float),
-    to=np.asarray(lith["TO"], dtype=float),
-)
-beds = chain.simulate_beds(4, n=1, seed=0)
-names = np.asarray(categories.names)[beds.ravel()]
-```
-
-**segyrs.** A block-model column whose flat order is `ix + nx * (iy + ny * iz)` crosses as a `(traces, samples)`
-float32 array: reshape the column to `(nz, ny, nx)`, then transpose. `segyrs.create` writes it.
-`segyrs.open(path).numpy()` returns the samples, and `with_column` takes the flat column back. For `seismic_cube` the sample
-interval is 4 ms, so pass 4000 microseconds.
-
-```python
-import numpy as np
-import boitata as bt
-import segyrs
-
-cube = bt.datasets.seismic_cube()
-nx, ny, nz = cube.count
-volume = np.asarray(cube["amplitude"]).reshape(nz, ny, nx)
-traces = np.ascontiguousarray(volume.reshape(nz, -1).T, dtype=np.float32)
-segyrs.create("amplitude.sgy", traces, sample_format="ieee_float32", sample_interval_us=4000)
-back = segyrs.open("amplitude.sgy").numpy()
-flat = np.asarray(back, dtype=np.float64).T.reshape(-1)
-model = bt.BlockModel(cube.origin, cube.size, cube.count).with_column("amplitude", flat)
-```
-
-## Before you report a result
-
-Run the code. Then check what the method promises: `cross_validate()` for a kriging plan, the histogram and
-variogram of the realizations for a simulation, a swath or a global mean against the declustered samples for a
-block model. Report the numbers you got, in the units of the data.
+If a symbol is not in `bt.__all__` or `bt.datasets`, `bt.plot`, `bt.plot3d`, it does not exist. Report that plainly and offer the closest real symbol.
